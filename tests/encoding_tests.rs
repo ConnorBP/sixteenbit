@@ -775,3 +775,57 @@ fn double_push_header_panics() {
     rle.push_header_v3(false, 0, 0);
     rle.push_header_v3(false, 0, 0);
 }
+
+#[test]
+fn indexed_image_shift_moves_and_clips_cleanly() {
+    let mut img = IndexedImage::<16, 4>::from_ascii(&["#W..", ".S..", "....", "...A"], 0).unwrap();
+    let orig = img.clone();
+    img.shift(0, 0);
+    assert_eq!(img, orig);
+
+    img.shift(1, 1);
+    assert_eq!(
+        img.to_ascii(),
+        vec!["....", ".#W.", "..S.", "...."]
+    );
+
+    let mut neg = orig.clone();
+    neg.shift(-1, -1);
+    assert_eq!(
+        neg.to_ascii(),
+        vec!["S...", "....", "..A.", "...."]
+    );
+
+    let mut cleared = orig;
+    cleared.shift(4, 0);
+    assert_eq!(cleared.to_ascii(), vec!["....", "....", "....", "...."]);
+}
+
+#[test]
+fn indexed_image_from_ascii_rejects_invalid_inputs() {
+    assert!(IndexedImage::<16, 4>::from_ascii(&["...."; 3], 0).is_err());
+    assert!(IndexedImage::<16, 4>::from_ascii(&["...", "....", "....", "...."], 0).is_err());
+    assert!(IndexedImage::<16, 4>::from_ascii(&["...Z", "....", "....", "...."], 0).is_err());
+}
+
+#[test]
+fn palette_default_matches_collection_slot_zero() {
+    use sixteenbit_encoding::types::{Palette, PaletteCollection};
+    let def = Palette::<u8>::default();
+    let col = PaletteCollection::<u8>::default();
+    let p0 = col.get(0).unwrap();
+    assert_eq!(def.name, p0.name);
+    assert_eq!(def.bg1, p0.bg1);
+    assert_eq!(def.bg2, p0.bg2);
+    for c in [
+        ColorIndex::Dark,
+        ColorIndex::Bright,
+        ColorIndex::Skin,
+        ColorIndex::ShirtAccent1,
+        ColorIndex::PantsAccent2,
+        ColorIndex::EyesAccent3,
+        ColorIndex::Accent4,
+    ] {
+        assert_eq!(def.get(c), p0.get(c));
+    }
+}
