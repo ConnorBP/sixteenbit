@@ -13,7 +13,7 @@ pub const SB_GOLD: Color32 = Color32::from_rgb(0xf0, 0xb4, 0x40);
 pub const SB_EMERALD: Color32 = Color32::from_rgb(0x39, 0xd9, 0xa9);
 pub const SB_CRIMSON: Color32 = Color32::from_rgb(0xd9, 0x4b, 0x43);
 pub const SB_LINE_GOLD: Color32 = Color32::from_rgb(0x52, 0x3d, 0x26);
-pub const SB_LINE_SOFT: Color32 = Color32::from_rgb(0x35, 0x2c, 0x42);
+pub const SB_LINE_SOFT: Color32 = Color32::from_rgb(0x4b, 0x40, 0x5c);
 
 const COIN_ROWS: [&str; 14] = [
     "....######....",
@@ -94,22 +94,26 @@ pub fn color_index(
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter();
 
-    let border = if is_selected {
-        Stroke::new(2.0, SB_GOLD)
-    } else if resp.hovered() {
-        Stroke::new(1.5, SB_EMERALD)
-    } else {
-        Stroke::new(1.0, SB_LINE_SOFT)
-    };
-
     if alt == ColorIndex::Empty {
         painter.rect_filled(rect, 3.0, SB_PANEL_DEEP);
-        painter.line_segment([rect.left_bottom() + Vec2::new(4.0, -4.0), rect.right_top() + Vec2::new(-4.0, 4.0)], Stroke::new(2.0, SB_CRIMSON));
+        painter.line_segment(
+            [rect.left_bottom() + Vec2::new(4.0, -4.0), rect.right_top() + Vec2::new(-4.0, 4.0)],
+            Stroke::new(2.0, SB_CRIMSON),
+        );
     } else {
         let col = palette[alt];
         painter.rect_filled(rect, 3.0, Color32::from_rgb(col.0[0], col.0[1], col.0[2]));
     }
-    painter.rect_stroke(rect, 3.0, border);
+
+    // Two-tone selection ring so even bright gold or dark ink swatches stand out clearly
+    if is_selected {
+        painter.rect_stroke(rect.shrink(1.0), 2.5, Stroke::new(1.5, SB_VOID));
+        painter.rect_stroke(rect.expand(1.5), 4.0, Stroke::new(2.0, SB_IVORY));
+    } else if resp.hovered() {
+        painter.rect_stroke(rect, 3.0, Stroke::new(1.5, SB_EMERALD));
+    } else {
+        painter.rect_stroke(rect, 3.0, Stroke::new(1.0, SB_LINE_SOFT));
+    }
 
     let tip = if alt == ColorIndex::Empty {
         "0: Empty (transparent)".to_string()
@@ -127,20 +131,21 @@ pub fn selector_button(
     selected_tool: &mut CursorType,
     alt: CursorType,
     text: &str,
+    tip: &str,
 ) {
     let active = alt == *selected_tool;
     let btn = egui::Button::new(
         RichText::new(text)
-            .size(12.5)
+            .size(11.5)
             .strong()
             .color(if active { SB_VOID } else { SB_IVORY }),
     )
     .fill(if active { SB_GOLD } else { SB_PANEL_HI })
     .stroke(Stroke::new(1.0, if active { SB_GOLD } else { SB_LINE_SOFT }))
     .rounding(Rounding::same(3.0))
-    .min_size(Vec2::new(62.0, 26.0));
+    .min_size(Vec2::new(60.0, 26.0));
 
-    if ui.add(btn).clicked() {
+    if ui.add(btn).on_hover_text(tip).clicked() {
         *selected_tool = alt;
     }
 }
@@ -150,8 +155,8 @@ pub fn tool_selector(
     selected_tool: &mut CursorType,
     selected_color: &ColorIndex,
 ) {
-    selector_button(ui, selected_tool, CursorType::Pencil(*selected_color), "PENCIL");
-    selector_button(ui, selected_tool, CursorType::FillBucket(*selected_color), "FILL");
-    selector_button(ui, selected_tool, CursorType::Eraser, "ERASER");
-    selector_button(ui, selected_tool, CursorType::Move, "MOVE");
+    selector_button(ui, selected_tool, CursorType::Pencil(*selected_color), "PENCIL", "Pencil (B)");
+    selector_button(ui, selected_tool, CursorType::FillBucket(*selected_color), "FILL", "Fill bucket (G)");
+    selector_button(ui, selected_tool, CursorType::Eraser, "ERASER", "Eraser (E)");
+    selector_button(ui, selected_tool, CursorType::Move, "MOVE", "Drag to shift canvas (V)");
 }

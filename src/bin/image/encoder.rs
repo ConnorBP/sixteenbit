@@ -12,6 +12,7 @@ impl Plugin for EncoderPlugin {
         .init_resource::<RLEncodedString>()
         .init_resource::<RLEncoderSettings>()
         .init_resource::<RLEncodedStringSubmission>()
+        .init_resource::<RLEDecodeStatus>()
         .add_systems(Update,
             (
             update_encoding,
@@ -38,6 +39,12 @@ pub struct RLEncodedBytes(pub OneByteRle);
 /// and then we apply them to the current canvas.
 #[derive(Resource, Default)]
 pub struct RLEncodedStringSubmission(pub Option<String>);
+
+#[derive(Resource, Default)]
+pub struct RLEDecodeStatus {
+    pub message: String,
+    pub is_error: bool,
+}
 
 /// The most recently generated encoding of the canvas,
 /// displayed as a hex string.
@@ -69,21 +76,34 @@ pub fn update_rle_input(
     rle_encoder_settings: Res<RLEncoderSettings>,
     new_rle: Res<RLEncodedStringSubmission>,
     mut canvas_indexed_pixels: ResMut<PixelData<TOTAL_PIXELS,EDITOR_SIZE>>,
+    mut status: ResMut<RLEDecodeStatus>,
 ) {
     if new_rle.is_changed() {
         if let Some(hex_str) = &new_rle.0 {
-            match OneByteRle::from_hex(hex_str) {
+            let trimmed = hex_str.trim();
+            if trimmed.is_empty() {
+                status.message = "Paste a hex string first".into();
+                status.is_error = true;
+                return;
+            }
+            match OneByteRle::from_hex(trimmed) {
                 Ok(decoder) => {
-                    // apply the RLE bytes to our indexed canvas
+                    let bytes_len = decoder.byte_len();
+                    canvas_indexed_pixels.pixels =
+                        sixteenbit_encoding::types::IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new();
                     rle_on_indexed(
                         &mut canvas_indexed_pixels.pixels,
                         &decoder,
                         rle_encoder_settings.vertical_trim,
-                        false // overlap input onto canvas
+                        false,
                     );
+                    status.message = format!("Loaded {bytes_len}B");
+                    status.is_error = false;
                 },
                 Err(e) => {
                     error!("RLE Decode Error: {e}");
+                    status.message = format!("Invalid hex: {e}");
+                    status.is_error = true;
                 }
             }
         }

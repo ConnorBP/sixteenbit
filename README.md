@@ -4,8 +4,6 @@ Rust library (`sixteenbit_encoding`) and Bevy pixel editor (`SIXTEENBIT Studio`)
 
 ![SIXTEENBIT Studio pixel editor](./screenshot.png)
 
-*(Note: `screenshot.png` is from an early build and can be recaptured directly from `cargo run --bin editor`.)*
-
 ## Running
 
 Build and run the pixel editor (`SIXTEENBIT Studio`):

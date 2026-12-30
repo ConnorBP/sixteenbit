@@ -1,9 +1,26 @@
 use std::ops::{Index, IndexMut, DerefMut};
 
-use bevy::{prelude::*, window::PrimaryWindow, render::camera::{ScalingMode, Viewport}};
-use bevy_egui::{EguiPlugin, EguiContexts, egui::{self, Color32, FontId, FontFamily, RichText, Rounding, Slider, Stroke, TextEdit, TextStyle}};
-use image::{init_picture_render, update_pixels, encoder::{EncoderPlugin, RLEncodedString, RLEncodedBytes, RLEncoderSettings, RLEncodedStringSubmission}};
-use sixteenbit_encoding::types::{ColorIndex, PaletteCollection, IndexedImage};
+use bevy::{
+    app::AppExit,
+    prelude::*,
+    render::{
+        camera::{ScalingMode, Viewport},
+        view::window::screenshot::ScreenshotManager,
+    },
+    window::PrimaryWindow,
+};
+use bevy_egui::{
+    EguiContexts, EguiPlugin,
+    egui::{self, Color32, FontFamily, FontId, RichText, Rounding, Slider, Stroke, TextEdit, TextStyle},
+};
+use image::{
+    encoder::{
+        EncoderPlugin, RLEDecodeStatus, RLEncodedBytes, RLEncodedString, RLEncodedStringSubmission,
+        RLEncoderSettings,
+    },
+    init_picture_render, update_pixels,
+};
+use sixteenbit_encoding::types::{ColorIndex, IndexedImage, PaletteCollection};
 use utils::world_to_grid;
 use widgets::{
     SB_CRIMSON, SB_EMERALD, SB_GOLD, SB_IVORY, SB_IVORY_MUTED, SB_LINE_GOLD, SB_LINE_SOFT,
@@ -12,8 +29,75 @@ use widgets::{
 };
 
 mod image;
-mod widgets;
 mod utils;
+mod widgets;
+
+const CAMERA_TARGET: Vec3 = Vec3::ZERO;
+const EDITOR_SIZE: usize = 16;
+const TOTAL_PIXELS: usize = EDITOR_SIZE * EDITOR_SIZE;
+const GRID_WIDTH: f32 = 0.04;
+const UNDO_LIMIT: usize = 32;
+
+const PRESET_WIZARD: [&str; 16] = [
+    "......PP#.......",
+    ".....PPEPP...E..",
+    "....AAAAAAA.EWE.",
+    "...PPPPPPPPP.E..",
+    "....###S###..A..",
+    "....#E#S#E#..A..",
+    "....SSSSSSS..A..",
+    ".....SS#SS...A..",
+    ".....PPPPP...A..",
+    "...SPCCACCPS.A..",
+    "....PPAAAPP..A..",
+    "....PPCECPP..A..",
+    "....PPPPPPP..A..",
+    "...PPP...PPP.#..",
+    "....##...##.....",
+    "................",
+];
+
+const PRESET_IMP: [&str; 16] = [
+    "................",
+    "...A.......A....",
+    "...##.....##....",
+    "....##CCC##.....",
+    "....WECCCWE.....",
+    "....WWCCCWW.....",
+    "....CCCPCCC.....",
+    ".....PPWPP......",
+    "....AACCCAA.....",
+    "...SCCCCCCCS....",
+    "....CCAWACC.....",
+    "....PPPPPPP.....",
+    "....PP...PP.....",
+    "....PP...PP.....",
+    "...###...###....",
+    "................",
+];
+
+const PRESET_KNIGHT: [&str; 16] = [
+    "......CCC.......",
+    ".....#####......",
+    "....#WWWW#...W..",
+    "....#SSSS#...W..",
+    "....##S##S...W..",
+    "....#SSSS#...W..",
+    "....#####....W..",
+    "...##WWW##..#A#.",
+    "..A.AWWWWA...#..",
+    "..A.WWWWWW...#..",
+    "..A..AAAA.......",
+    "....##..##......",
+    "....##..##......",
+    "...###..###.....",
+    "................",
+    "................",
+];
+
+fn load_preset(rows: &[&str; 16]) -> IndexedImage<TOTAL_PIXELS, EDITOR_SIZE> {
+    IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::from_ascii(rows, 0).unwrap_or_default()
+}
 
 #[derive(Default, Resource)]
 struct OccupiedScreenSpace {
@@ -23,19 +107,10 @@ struct OccupiedScreenSpace {
     bottom: f32,
 }
 
-const CAMERA_TARGET: Vec3 = Vec3::ZERO;
-const EDITOR_SIZE: usize = 16;
-const TOTAL_PIXELS: usize = EDITOR_SIZE * EDITOR_SIZE;
-const GRID_WIDTH: f32 = 0.05;
-
-// #[derive(Resource, Deref, DerefMut)]
-// struct OriginalCameraTransform(Transform);
-
-/// We will store the world position of the mouse cursor here.
 #[derive(Resource, Default)]
 struct CursorWorldCoords(Vec2);
 
-#[derive(Resource, Default, PartialEq)]
+#[derive(Resource, Default, PartialEq, Clone, Copy)]
 pub enum CursorType {
     #[default]
     Move,
@@ -52,37 +127,28 @@ struct MoveOp {
 
 #[derive(Resource, Default)]
 pub struct PixelData<const N: usize, const W: usize> {
-    /// Keeps track of image move in progress
     move_op: Option<MoveOp>,
-    pub pixels: IndexedImage<N,W>,
+    pub pixels: IndexedImage<N, W>,
 }
 
-impl<const N: usize, const W: usize> PixelData<N,W> {
-    /// starts a move operation
+impl<const N: usize, const W: usize> PixelData<N, W> {
     pub fn start_move(&mut self, cursor_start_pos: Vec2) {
         self.move_op = Some(MoveOp {
             move_start: cursor_start_pos,
-            move_end: cursor_start_pos
+            move_end: cursor_start_pos,
         });
     }
 
     pub fn update_move(&mut self, cursor_pos: Vec2) {
-        match &mut self.move_op {
-            Some(op) => {
-                op.move_end = cursor_pos;
-            },
-            _ => {
-                warn!("update_move called outside of valid move operation");
-            },
+        if let Some(op) = &mut self.move_op {
+            op.move_end = cursor_pos;
         }
     }
 
-    /// Cancels a move operation without applying it
     pub fn cancel_move(&mut self) {
         self.move_op = None;
     }
 
-    /// ends and commits the move operation
     pub fn end_move(&mut self, cursor_pos: Vec2) {
         if let Some(mv_op) = &self.move_op {
             let mut delta = cursor_pos - mv_op.move_start;
@@ -92,7 +158,43 @@ impl<const N: usize, const W: usize> PixelData<N,W> {
         }
         self.move_op = None;
     }
+}
 
+#[derive(Resource, Default)]
+struct UndoStack {
+    undo: Vec<IndexedImage<TOTAL_PIXELS, EDITOR_SIZE>>,
+    redo: Vec<IndexedImage<TOTAL_PIXELS, EDITOR_SIZE>>,
+    stroke_active: bool,
+}
+
+impl UndoStack {
+    fn push(&mut self, snapshot: IndexedImage<TOTAL_PIXELS, EDITOR_SIZE>) {
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push(snapshot);
+        self.redo.clear();
+    }
+
+    fn undo(&mut self, current: &mut IndexedImage<TOTAL_PIXELS, EDITOR_SIZE>) -> bool {
+        if let Some(prev) = self.undo.pop() {
+            let old = std::mem::replace(current, prev);
+            self.redo.push(old);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn redo(&mut self, current: &mut IndexedImage<TOTAL_PIXELS, EDITOR_SIZE>) -> bool {
+        if let Some(next) = self.redo.pop() {
+            let old = std::mem::replace(current, next);
+            self.undo.push(old);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -128,14 +230,28 @@ impl BackdropStyle {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct EditorSettings {
     pub selected_color: ColorIndex,
     pub selected_palette: u8,
     pub backdrop: BackdropStyle,
+    pub mirror_x: bool,
+    pub show_grid: bool,
 }
 
-impl<const N: usize, const W: usize> Index<(usize, usize)> for PixelData<N,W> {
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            selected_color: ColorIndex::Accent4,
+            selected_palette: 0,
+            backdrop: BackdropStyle::None,
+            mirror_x: false,
+            show_grid: true,
+        }
+    }
+}
+
+impl<const N: usize, const W: usize> Index<(usize, usize)> for PixelData<N, W> {
     type Output = ColorIndex;
 
     fn index(&self, index: (usize, usize)) -> &Self::Output {
@@ -143,136 +259,222 @@ impl<const N: usize, const W: usize> Index<(usize, usize)> for PixelData<N,W> {
     }
 }
 
-impl<const N: usize, const W: usize> IndexMut<(usize, usize)> for PixelData<N,W> {
+impl<const N: usize, const W: usize> IndexMut<(usize, usize)> for PixelData<N, W> {
     fn index_mut(&mut self, index: (usize, usize)) -> &mut ColorIndex {
         self.pixels.index_mut(index)
     }
 }
 
-// marker component for our main camera view
 #[derive(Component)]
 struct MainCamera;
 
+#[derive(Component)]
+struct GridLine;
+
 fn main() {
+    let screenshot_path = std::env::var("SIXTEENBIT_SCREENSHOT").ok();
+    let initial_pixels = if screenshot_path.is_some() {
+        load_preset(&PRESET_WIZARD)
+    } else {
+        IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new()
+    };
+    let initial_backdrop = if screenshot_path.is_some() {
+        BackdropStyle::DungeonBricks
+    } else {
+        BackdropStyle::None
+    };
+
     App::new()
-    .insert_resource(ClearColor(Color::rgb(
-        0x12 as f32 / 255.0,
-        0x0d as f32 / 255.0,
-        0x1a as f32 / 255.0,
-    )))
-    .add_plugins((
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "SIXTEENBIT Studio".into(),
-                    resolution: (1280.0, 800.0).into(),
+        .insert_resource(AutoScreenshot {
+            path: screenshot_path,
+            frames_waited: 0,
+            requested: false,
+        })
+        .insert_resource(ClearColor(Color::rgb(
+            0x12 as f32 / 255.0,
+            0x0d as f32 / 255.0,
+            0x1a as f32 / 255.0,
+        )))
+        .add_plugins((
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "SIXTEENBIT Studio".into(),
+                        resolution: (1280.0, 800.0).into(),
+                        ..default()
+                    }),
                     ..default()
-                }),
-                ..default()
-            })
-            .set(ImagePlugin::default_nearest()),
-        EguiPlugin,
-    ))
-    .init_resource::<OccupiedScreenSpace>()
-    .init_resource::<CursorWorldCoords>()
-    .init_resource::<PalettesData>()
-    .insert_resource(EditorSettings {
-        selected_color: ColorIndex::Dark,
-        selected_palette: 0,
-        backdrop: BackdropStyle::None,
-    })
-    .insert_resource(CursorType::Pencil(ColorIndex::Dark))
-    .insert_resource(PixelData {
-        pixels: IndexedImage::<TOTAL_PIXELS,EDITOR_SIZE>::new(),
-        ..default()
-    })
-    .add_systems(Startup, 
-        (
-            apply_theme_system,
-            init_picture_render,
-            setup_system,
-            setup_grid,
+                })
+                .set(ImagePlugin::default_nearest()),
+            EguiPlugin,
+        ))
+        .init_resource::<OccupiedScreenSpace>()
+        .init_resource::<CursorWorldCoords>()
+        .init_resource::<PalettesData>()
+        .init_resource::<UndoStack>()
+        .insert_resource(EditorSettings {
+            backdrop: initial_backdrop,
+            ..default()
+        })
+        .insert_resource(CursorType::Pencil(ColorIndex::Accent4))
+        .insert_resource(PixelData {
+            pixels: initial_pixels,
+            ..default()
+        })
+        .add_systems(Startup, (apply_theme_system, init_picture_render, setup_system, setup_grid))
+        .add_systems(
+            Update,
+            (
+                update_camera_transform_system,
+                ui_controls_system,
+                keyboard_shortcuts_system,
+                sync_grid_visibility,
+                cursor_system,
+                update_pen_color,
+                input_system.after(cursor_system),
+                update_pixels.after(input_system),
+                auto_screenshot_system.after(update_pixels),
+            ),
         )
-    )
-    .add_systems(Update, (
-        update_camera_transform_system,
-        ui_controls_system,
-        cursor_system,
-        update_pen_color,
-        input_system.after(cursor_system),
-        update_pixels.after(input_system),
-    ))
-    .add_plugins(EncoderPlugin)
-    .run();
+        .add_plugins(EncoderPlugin)
+        .run();
+}
+
+fn keyboard_shortcuts_system(
+    keys: Res<Input<KeyCode>>,
+    mut cursor_type: ResMut<CursorType>,
+    mut settings: ResMut<EditorSettings>,
+    mut pixels: ResMut<PixelData<TOTAL_PIXELS, EDITOR_SIZE>>,
+    mut history: ResMut<UndoStack>,
+    mut egui: EguiContexts,
+) {
+    if egui.ctx_mut().wants_keyboard_input() {
+        return;
+    }
+
+    let cmd = keys.pressed(KeyCode::SuperLeft)
+        || keys.pressed(KeyCode::SuperRight)
+        || keys.pressed(KeyCode::ControlLeft)
+        || keys.pressed(KeyCode::ControlRight);
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+
+    if cmd && keys.just_pressed(KeyCode::Z) {
+        if shift {
+            history.redo(&mut pixels.pixels);
+        } else {
+            history.undo(&mut pixels.pixels);
+        }
+        return;
+    }
+    if cmd && keys.just_pressed(KeyCode::Y) {
+        history.redo(&mut pixels.pixels);
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::B) {
+        *cursor_type = CursorType::Pencil(settings.selected_color);
+    } else if keys.just_pressed(KeyCode::G) {
+        *cursor_type = CursorType::FillBucket(settings.selected_color);
+    } else if keys.just_pressed(KeyCode::E) {
+        *cursor_type = CursorType::Eraser;
+    } else if keys.just_pressed(KeyCode::V) {
+        *cursor_type = CursorType::Move;
+    } else if keys.just_pressed(KeyCode::M) {
+        settings.mirror_x = !settings.mirror_x;
+    } else if keys.just_pressed(KeyCode::H) {
+        settings.show_grid = !settings.show_grid;
+    }
+
+    let color_keys = [
+        (KeyCode::Key0, ColorIndex::Empty),
+        (KeyCode::Key1, ColorIndex::Dark),
+        (KeyCode::Key2, ColorIndex::Bright),
+        (KeyCode::Key3, ColorIndex::Skin),
+        (KeyCode::Key4, ColorIndex::ShirtAccent1),
+        (KeyCode::Key5, ColorIndex::PantsAccent2),
+        (KeyCode::Key6, ColorIndex::EyesAccent3),
+        (KeyCode::Key7, ColorIndex::Accent4),
+    ];
+    for (kc, ci) in color_keys {
+        if keys.just_pressed(kc) {
+            settings.selected_color = ci;
+        }
+    }
 }
 
 fn input_system(
-    mut pixels: ResMut<PixelData<TOTAL_PIXELS,EDITOR_SIZE>>,
+    mut pixels: ResMut<PixelData<TOTAL_PIXELS, EDITOR_SIZE>>,
+    mut history: ResMut<UndoStack>,
     buttons: Res<Input<MouseButton>>,
     cursor: Res<CursorWorldCoords>,
     cursor_type: Res<CursorType>,
+    settings: Res<EditorSettings>,
     mut egui: EguiContexts,
 ) {
-    // don't handle input thats being sent to egui
-    let ctx = egui.ctx_mut();
-    if ctx.is_using_pointer()
-    || ctx.is_pointer_over_area()
-    || ctx.wants_pointer_input()
-    {return;}
+    if buttons.just_released(MouseButton::Left) {
+        history.stroke_active = false;
+    }
 
-    
+    let ctx = egui.ctx_mut();
+    if ctx.is_using_pointer() || ctx.is_pointer_over_area() || ctx.wants_pointer_input() {
+        return;
+    }
+
     if *cursor_type == CursorType::Move {
         if buttons.just_pressed(MouseButton::Left) {
+            history.push(pixels.pixels.clone());
             pixels.start_move(cursor.0);
         } else if buttons.pressed(MouseButton::Left) {
             pixels.update_move(cursor.0);
         }
-
         if buttons.just_released(MouseButton::Left) {
             pixels.end_move(cursor.0);
         }
-
         if buttons.just_pressed(MouseButton::Right) {
             pixels.cancel_move();
         }
+        return;
     }
 
     if buttons.just_pressed(MouseButton::Left) {
         if let Some((x, y)) = world_to_grid(cursor.0) {
             if let CursorType::FillBucket(p) = cursor_type.as_ref() {
+                history.push(pixels.pixels.clone());
                 pixels.pixels.flood_fill(x, y, *p);
+                if settings.mirror_x {
+                    pixels.pixels.flood_fill(EDITOR_SIZE - 1 - x, y, *p);
+                }
             }
         }
     }
 
     if buttons.pressed(MouseButton::Left) {
         if let Some((x, y)) = world_to_grid(cursor.0) {
-            match cursor_type.as_ref() {
-                CursorType::Pencil(p) => {
-                    pixels[(x, y)] = *p;
+            let paint = match cursor_type.as_ref() {
+                CursorType::Pencil(p) => Some(*p),
+                CursorType::Eraser => Some(ColorIndex::Empty),
+                _ => None,
+            };
+            if let Some(color) = paint {
+                if !history.stroke_active {
+                    history.push(pixels.pixels.clone());
+                    history.stroke_active = true;
                 }
-                CursorType::Eraser => {
-                    pixels[(x, y)] = ColorIndex::Empty;
+                pixels[(x, y)] = color;
+                if settings.mirror_x {
+                    pixels[(EDITOR_SIZE - 1 - x, y)] = color;
                 }
-                _ => {}
             }
         }
     }
 }
 
-fn update_pen_color(
-    editor_settings: Res<EditorSettings>,
-    mut cursor_type: ResMut<CursorType>,
-) {
+fn update_pen_color(editor_settings: Res<EditorSettings>, mut cursor_type: ResMut<CursorType>) {
     if editor_settings.is_changed() {
         match cursor_type.as_mut() {
-            CursorType::Pencil(c) => {
-                *c = editor_settings.selected_color;
-            },
-            CursorType::FillBucket(c) => {
-                *c = editor_settings.selected_color;
-            },
-            _=>{},
+            CursorType::Pencil(c) => *c = editor_settings.selected_color,
+            CursorType::FillBucket(c) => *c = editor_settings.selected_color,
+            _ => {}
         }
     }
 }
@@ -323,14 +525,65 @@ fn apply_theme_system(mut contexts: EguiContexts) {
     visuals.widgets.active.rounding = r;
 
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(7.0, 6.0);
     style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    style.text_styles.insert(TextStyle::Body, FontId::new(12.5, FontFamily::Monospace));
-    style.text_styles.insert(TextStyle::Button, FontId::new(12.0, FontFamily::Monospace));
-    style.text_styles.insert(TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace));
+    style.spacing.slider_width = 260.0;
+    style.text_styles.insert(TextStyle::Body, FontId::new(12.0, FontFamily::Monospace));
+    style.text_styles.insert(TextStyle::Button, FontId::new(11.5, FontFamily::Monospace));
+    style.text_styles.insert(TextStyle::Monospace, FontId::new(11.5, FontFamily::Monospace));
     style.text_styles.insert(TextStyle::Small, FontId::new(10.5, FontFamily::Monospace));
-    style.text_styles.insert(TextStyle::Heading, FontId::new(13.0, FontFamily::Monospace));
+    style.text_styles.insert(TextStyle::Heading, FontId::new(12.5, FontFamily::Monospace));
     ctx.set_style(style);
+}
+
+fn draw_mini_preview(
+    ui: &mut egui::Ui,
+    pixels: &PixelData<TOTAL_PIXELS, EDITOR_SIZE>,
+    pal: &sixteenbit_encoding::types::Palette<u8>,
+    backdrop: BackdropStyle,
+) {
+    let size = 96.0;
+    let px = size / EDITOR_SIZE as f32;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter();
+
+    let bg1 = Color32::from_rgb(pal.bg1.0[0], pal.bg1.0[1], pal.bg1.0[2]);
+    let bg2 = Color32::from_rgb(pal.bg2.0[0], pal.bg2.0[1], pal.bg2.0[2]);
+    painter.rect_filled(rect, 3.0, if backdrop == BackdropStyle::None { SB_PANEL_DEEP } else { bg1 });
+
+    if backdrop == BackdropStyle::DungeonBricks {
+        for y in 0..EDITOR_SIZE {
+            let row = y / 4;
+            let shift = (row % 2) * 3;
+            for x in 0..EDITOR_SIZE {
+                let is_mortar = (y % 4 == 0) || ((x + shift) % 6 == 0);
+                if is_mortar {
+                    let b_rect = egui::Rect::from_min_size(
+                        egui::pos2(rect.min.x + x as f32 * px, rect.min.y + y as f32 * px),
+                        egui::vec2(px + 0.35, px + 0.35),
+                    );
+                    painter.rect_filled(b_rect, 0.0, bg2);
+                }
+            }
+        }
+    } else if backdrop == BackdropStyle::Horizon {
+        let lower = egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.center().y), rect.max);
+        painter.rect_filled(lower, 0.0, bg2);
+    }
+
+    for y in 0..EDITOR_SIZE {
+        for x in 0..EDITOR_SIZE {
+            let ci = pixels[(x, y)];
+            if ci == ColorIndex::Empty {
+                continue;
+            }
+            let c = pal[ci];
+            let min = egui::pos2(rect.min.x + x as f32 * px, rect.min.y + y as f32 * px);
+            let max = egui::pos2(min.x + px + 0.35, min.y + px + 0.35);
+            painter.rect_filled(egui::Rect::from_min_max(min, max), 0.0, Color32::from_rgb(c.0[0], c.0[1], c.0[2]));
+        }
+    }
+    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, SB_LINE_GOLD));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -342,219 +595,34 @@ fn ui_controls_system(
     mut rle_encoder_settings: ResMut<RLEncoderSettings>,
     rle_encoded_string: Res<RLEncodedString>,
     mut rle_encoded_string_submit: ResMut<RLEncodedStringSubmission>,
+    rle_decode_status: Res<RLEDecodeStatus>,
     rle_encoded_bytes: Res<RLEncodedBytes>,
     mut pixels: ResMut<PixelData<TOTAL_PIXELS, EDITOR_SIZE>>,
+    mut history: ResMut<UndoStack>,
     palette: Res<PalettesData>,
     mut input_rle_string: Local<String>,
 ) {
     let ctx = contexts.ctx_mut();
-
-    occupied_screen_space.left = egui::SidePanel::left("left_panel")
-        .resizable(true)
-        .default_width(218.0)
-        .frame(
-            egui::Frame::side_top_panel(&ctx.style())
-                .fill(SB_PANEL)
-                .stroke(Stroke::new(1.0, SB_LINE_GOLD))
-                .inner_margin(egui::Margin::same(12.0)),
-        )
-        .show(ctx, |ui| {
-            ui.label(RichText::new("PALETTE").size(11.0).strong().color(SB_GOLD));
-            ui.add_space(2.0);
-            let cur_idx = editor_settings.selected_palette as usize;
-            let cur_pal = &palette.0[editor_settings.selected_palette];
-            egui::ComboBox::from_id_source("palette_selector")
-                .width(ui.available_width())
-                .selected_text(format!("P{cur_idx}: {}", cur_pal.name))
-                .show_ui(ui, |ui| {
-                    for i in 0..PaletteCollection::<u8>::COUNT as u8 {
-                        let p = &palette.0[i];
-                        ui.selectable_value(
-                            &mut editor_settings.selected_palette,
-                            i,
-                            format!("P{i}: {}", p.name),
-                        );
-                    }
-                });
-
-            ui.add_space(6.0);
-            let pal = &palette.0[editor_settings.selected_palette];
-            ui.horizontal_wrapped(|ui| {
-                for ci in [
-                    ColorIndex::Dark,
-                    ColorIndex::Bright,
-                    ColorIndex::Skin,
-                    ColorIndex::ShirtAccent1,
-                    ColorIndex::PantsAccent2,
-                    ColorIndex::EyesAccent3,
-                    ColorIndex::Accent4,
-                ] {
-                    let c = pal[ci];
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(21.0, 21.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(c.0[0], c.0[1], c.0[2]));
-                    ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, SB_LINE_SOFT));
-                    resp.on_hover_text(format!(
-                        "{}: #{:02x}{:02x}{:02x}",
-                        slot_label(ci),
-                        c.0[0],
-                        c.0[1],
-                        c.0[2]
-                    ));
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("BG").size(10.5).color(SB_IVORY_MUTED));
-                for c in [pal.bg1, pal.bg2] {
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 14.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(c.0[0], c.0[1], c.0[2]));
-                    ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, SB_LINE_SOFT));
-                    resp.on_hover_text(format!("#{:02x}{:02x}{:02x}", c.0[0], c.0[1], c.0[2]));
-                }
-            });
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(RichText::new("BACKDROP").size(11.0).strong().color(SB_GOLD));
-            ui.add_space(2.0);
-            egui::ComboBox::from_id_source("backdrop_selector")
-                .width(ui.available_width())
-                .selected_text(editor_settings.backdrop.label())
-                .show_ui(ui, |ui| {
-                    for style in BackdropStyle::ALL {
-                        ui.selectable_value(&mut editor_settings.backdrop, style, style.label());
-                    }
-                });
-
-            ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
-        })
-        .response
-        .rect
-        .width();
-
-    occupied_screen_space.right = egui::SidePanel::right("right_panel")
-        .resizable(true)
-        .default_width(218.0)
-        .frame(
-            egui::Frame::side_top_panel(&ctx.style())
-                .fill(SB_PANEL)
-                .stroke(Stroke::new(1.0, SB_LINE_GOLD))
-                .inner_margin(egui::Margin::same(12.0)),
-        )
-        .show(ctx, |ui| {
-            ui.label(RichText::new("INSPECTOR").size(11.0).strong().color(SB_EMERALD));
-            ui.add_space(6.0);
-
-            let mut filled = 0usize;
-            for y in 0..EDITOR_SIZE {
-                for x in 0..EDITOR_SIZE {
-                    if pixels[(x, y)] != ColorIndex::Empty {
-                        filled += 1;
-                    }
-                }
-            }
-            let tool_name = match *cursor_type {
-                CursorType::Move => "Move",
-                CursorType::Pencil(_) => "Pencil",
-                CursorType::FillBucket(_) => "Fill",
-                CursorType::Eraser => "Eraser",
-            };
-            let sel_ci = editor_settings.selected_color;
-            let sel_pal = &palette.0[editor_settings.selected_palette];
-
-            egui::Frame::none()
-                .fill(SB_PANEL_DEEP)
-                .stroke(Stroke::new(1.0, SB_LINE_SOFT))
-                .rounding(Rounding::same(3.0))
-                .inner_margin(egui::Margin::same(10.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("CANVAS").size(10.5).color(SB_IVORY_MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new("16x16").size(11.5).strong().color(SB_IVORY));
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("FILLED").size(10.5).color(SB_IVORY_MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{filled} / {TOTAL_PIXELS}")).size(11.5).color(SB_IVORY));
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("TOOL").size(10.5).color(SB_IVORY_MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(tool_name).size(11.5).color(SB_GOLD));
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("COLOR").size(10.5).color(SB_IVORY_MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label = if sel_ci == ColorIndex::Empty {
-                                "Empty".to_string()
-                            } else {
-                                let rgb = sel_pal[sel_ci];
-                                format!("#{:02x}{:02x}{:02x}", rgb.0[0], rgb.0[1], rgb.0[2])
-                            };
-                            ui.label(RichText::new(label).size(11.5).color(SB_IVORY));
-                        });
-                    });
-                });
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(RichText::new("ACTIONS").size(11.0).strong().color(SB_GOLD));
-            ui.add_space(4.0);
-
-            if ui
-                .add_sized([ui.available_width(), 28.0], egui::Button::new("Flip Horizontal"))
-                .clicked()
-            {
-                for y in 0..EDITOR_SIZE {
-                    for x in 0..(EDITOR_SIZE / 2) {
-                        let opp = EDITOR_SIZE - 1 - x;
-                        let a = pixels[(x, y)];
-                        let b = pixels[(opp, y)];
-                        pixels[(x, y)] = b;
-                        pixels[(opp, y)] = a;
-                    }
-                }
-            }
-
-            let clear_btn = egui::Button::new(RichText::new("Clear Canvas").color(SB_CRIMSON))
-                .fill(SB_PANEL_DEEP)
-                .stroke(Stroke::new(1.0, SB_CRIMSON))
-                .rounding(Rounding::same(3.0));
-            if ui.add_sized([ui.available_width(), 28.0], clear_btn).clicked() {
-                pixels.pixels = IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new();
-            }
-
-            ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
-        })
-        .response
-        .rect
-        .width();
 
     occupied_screen_space.top = egui::TopBottomPanel::top("top_panel")
         .frame(
             egui::Frame::side_top_panel(&ctx.style())
                 .fill(SB_PANEL)
                 .stroke(Stroke::new(1.0, SB_LINE_GOLD))
-                .inner_margin(egui::Margin::symmetric(14.0, 9.0)),
+                .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                draw_coin_logo(ui, 28.0);
+                draw_coin_logo(ui, 26.0);
                 ui.add_space(4.0);
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.label(RichText::new("SIXTEEN").size(15.0).strong().color(SB_IVORY));
                 ui.label(RichText::new("BIT").size(15.0).strong().color(SB_GOLD));
-                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 7.0;
                 ui.add_space(4.0);
-                ui.label(RichText::new("STUDIO").size(10.5).strong().color(SB_EMERALD));
+                ui.label(RichText::new("STUDIO").size(10.0).strong().color(SB_EMERALD));
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.separator();
 
                 let set = editor_settings.as_mut();
@@ -575,10 +643,42 @@ fn ui_controls_system(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("FILE", |ui| {
-                        let _ = ui.button("Open (soon)");
-                        let _ = ui.button("Save (soon)");
+                    ui.menu_button("PRESETS", |ui| {
+                        if ui.button("Wizard").clicked() {
+                            history.push(pixels.pixels.clone());
+                            pixels.pixels = load_preset(&PRESET_WIZARD);
+                            set.backdrop = BackdropStyle::DungeonBricks;
+                            ui.close_menu();
+                        }
+                        if ui.button("Classic Imp").clicked() {
+                            history.push(pixels.pixels.clone());
+                            pixels.pixels = load_preset(&PRESET_IMP);
+                            set.backdrop = BackdropStyle::Gradient;
+                            ui.close_menu();
+                        }
+                        if ui.button("Knight").clicked() {
+                            history.push(pixels.pixels.clone());
+                            pixels.pixels = load_preset(&PRESET_KNIGHT);
+                            set.backdrop = BackdropStyle::Spotlight;
+                            ui.close_menu();
+                        }
                     });
+                    let redo_btn = egui::Button::new("REDO").min_size(egui::vec2(52.0, 24.0));
+                    if ui
+                        .add_enabled(!history.redo.is_empty(), redo_btn)
+                        .on_hover_text("Redo (Cmd/Ctrl+Shift+Z)")
+                        .clicked()
+                    {
+                        history.redo(&mut pixels.pixels);
+                    }
+                    let undo_btn = egui::Button::new("UNDO").min_size(egui::vec2(52.0, 24.0));
+                    if ui
+                        .add_enabled(!history.undo.is_empty(), undo_btn)
+                        .on_hover_text("Undo (Cmd/Ctrl+Z)")
+                        .clicked()
+                    {
+                        history.undo(&mut pixels.pixels);
+                    }
                 });
             });
 
@@ -589,84 +689,90 @@ fn ui_controls_system(
         .height();
 
     occupied_screen_space.bottom = egui::TopBottomPanel::bottom("bottom_panel")
-        .resizable(true)
+        .resizable(false)
         .frame(
             egui::Frame::side_top_panel(&ctx.style())
                 .fill(SB_PANEL)
                 .stroke(Stroke::new(1.0, SB_LINE_GOLD))
-                .inner_margin(egui::Margin::symmetric(14.0, 10.0)),
+                .inner_margin(egui::Margin::symmetric(14.0, 9.0)),
         )
         .show(ctx, |ui| {
-            egui::Grid::new("parent grid")
-                .min_col_width(220.0)
-                .num_columns(2)
-                .spacing([24.0, 6.0])
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("MIRROR-RLE V3 ENCODER").size(11.0).strong().color(SB_GOLD));
-                        ui.horizontal(|ui| {
-                            let vt = ui.label(RichText::new("Trim").size(11.5).color(SB_IVORY_MUTED)).id;
-                            if ui
-                                .add(Slider::new(
-                                    &mut rle_encoder_settings.bypass_change_detection().vertical_trim,
-                                    0..=(EDITOR_SIZE as u8 - 1),
-                                ))
-                                .labelled_by(vt)
-                                .changed()
-                            {
-                                rle_encoder_settings.set_changed();
-                            }
-                        });
+            ui.columns(2, |cols| {
+                cols[0].vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("MIRROR-RLE V3").size(11.0).strong().color(SB_GOLD));
                         if !rle_encoded_bytes.0.bytes.is_empty() {
                             let is_sym = rle_encoded_bytes.0.is_symmetric();
                             let badge = if is_sym { "SYM" } else { "ASYM" };
                             let badge_color = if is_sym { SB_EMERALD } else { SB_GOLD };
-                            ui.horizontal(|ui| {
-                                egui::Frame::none()
-                                    .fill(SB_PANEL_DEEP)
-                                    .stroke(Stroke::new(1.0, badge_color))
-                                    .rounding(Rounding::same(2.0))
-                                    .inner_margin(egui::Margin::symmetric(6.0, 1.0))
-                                    .show(ui, |ui| {
-                                        ui.label(RichText::new(badge).size(10.5).strong().color(badge_color));
-                                    });
-                                ui.label(
-                                    RichText::new(format!(
-                                        "off={} w={} {}B hdr=0x{:02x}",
-                                        rle_encoded_bytes.0.header_offset,
-                                        rle_encoded_bytes.0.real_width(),
-                                        rle_encoded_bytes.0.byte_len(),
-                                        rle_encoded_bytes.0.bytes[0],
-                                    ))
-                                    .size(11.5)
-                                    .color(SB_IVORY_MUTED),
-                                );
-                            });
+                            egui::Frame::none()
+                                .fill(SB_PANEL_DEEP)
+                                .stroke(Stroke::new(1.0, badge_color))
+                                .rounding(Rounding::same(2.0))
+                                .inner_margin(egui::Margin::symmetric(6.0, 1.0))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(badge).size(10.0).strong().color(badge_color));
+                                });
+                            let byte_len = rle_encoded_bytes.0.byte_len();
+                            let saved = ((256.0 - byte_len as f32) / 256.0 * 100.0).round() as i32;
+                            ui.label(
+                                RichText::new(format!(
+                                    "off={} w={} {}B ({saved}% saved)",
+                                    rle_encoded_bytes.0.header_offset,
+                                    rle_encoded_bytes.0.real_width(),
+                                    byte_len,
+                                ))
+                                .size(11.0)
+                                .color(SB_IVORY_MUTED),
+                            );
                         }
                     });
-
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("HEX DECODER").size(11.0).strong().color(SB_EMERALD));
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                TextEdit::singleline(input_rle_string.deref_mut())
-                                    .hint_text("Paste Mirror-RLE v3 hex...")
-                                    .desired_width(280.0),
-                            );
-                            let apply_btn = egui::Button::new(RichText::new("Apply").strong().color(SB_VOID))
-                                .fill(SB_GOLD)
-                                .stroke(Stroke::new(1.0, SB_GOLD))
-                                .rounding(Rounding::same(3.0));
-                            if ui.add(apply_btn).clicked() {
-                                rle_encoded_string_submit.0 = Some(input_rle_string.clone());
-                            }
-                        });
+                    ui.horizontal(|ui| {
+                        let vt = ui.label(RichText::new("Trim").size(11.0).color(SB_IVORY_MUTED)).id;
+                        if ui
+                            .add(
+                                Slider::new(
+                                    &mut rle_encoder_settings.bypass_change_detection().vertical_trim,
+                                    0..=(EDITOR_SIZE as u8 - 1),
+                                )
+                                .show_value(true),
+                            )
+                            .labelled_by(vt)
+                            .changed()
+                        {
+                            rle_encoder_settings.set_changed();
+                        }
                     });
-
-                    ui.end_row();
                 });
 
-            ui.add_space(6.0);
+                cols[1].vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("HEX DECODER").size(11.0).strong().color(SB_EMERALD));
+                        if !rle_decode_status.message.is_empty() {
+                            let c = if rle_decode_status.is_error { SB_CRIMSON } else { SB_EMERALD };
+                            ui.label(RichText::new(&rle_decode_status.message).size(10.5).color(c));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let input_w = (ui.available_width() - 64.0).max(120.0);
+                        ui.add(
+                            TextEdit::singleline(input_rle_string.deref_mut())
+                                .hint_text("Paste Mirror-RLE v3 hex...")
+                                .desired_width(input_w),
+                        );
+                        let apply_btn = egui::Button::new(RichText::new("Apply").strong().color(SB_VOID))
+                            .fill(SB_GOLD)
+                            .stroke(Stroke::new(1.0, SB_GOLD))
+                            .rounding(Rounding::same(3.0));
+                        if ui.add_sized([56.0, 22.0], apply_btn).clicked() {
+                            history.push(pixels.pixels.clone());
+                            rle_encoded_string_submit.0 = Some(input_rle_string.clone());
+                        }
+                    });
+                });
+            });
+
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("HEX ({}B)", rle_encoded_bytes.0.bytes.len()))
@@ -675,9 +781,7 @@ fn ui_controls_system(
                         .color(SB_IVORY_MUTED),
                 );
                 if ui.button("Copy Hex").on_hover_text("Copy Mirror-RLE v3 hex").clicked() {
-                    ui.output_mut(|out| {
-                        out.copied_text = rle_encoded_string.0.clone();
-                    });
+                    ui.output_mut(|out| out.copied_text = rle_encoded_string.0.clone());
                 }
                 if ui
                     .button("Export [asset]")
@@ -695,14 +799,9 @@ fn ui_controls_system(
                         block.push_str(&row);
                         block.push('\n');
                     }
-                    ui.output_mut(|out| {
-                        out.copied_text = block;
-                    });
+                    ui.output_mut(|out| out.copied_text = block);
                 }
-                ui.add(
-                    TextEdit::singleline(&mut rle_encoded_string.0.as_str())
-                        .desired_width(f32::INFINITY),
-                );
+                ui.add(TextEdit::singleline(&mut rle_encoded_string.0.as_str()).desired_width(f32::INFINITY));
             });
 
             ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
@@ -710,36 +809,327 @@ fn ui_controls_system(
         .response
         .rect
         .height();
+
+    occupied_screen_space.left = egui::SidePanel::left("left_panel")
+        .resizable(true)
+        .default_width(226.0)
+        .min_width(204.0)
+        .frame(
+            egui::Frame::side_top_panel(&ctx.style())
+                .fill(SB_PANEL)
+                .stroke(Stroke::new(1.0, SB_LINE_GOLD))
+                .inner_margin(egui::Margin::same(12.0)),
+        )
+        .show(ctx, |ui| {
+            ui.label(RichText::new("PALETTE").size(11.0).strong().color(SB_GOLD));
+            ui.add_space(2.0);
+            let cur_idx = editor_settings.selected_palette as usize;
+            let cur_pal = &palette.0[editor_settings.selected_palette];
+            egui::ComboBox::from_id_source("palette_selector")
+                .width(ui.available_width())
+                .selected_text(format!("P{cur_idx}: {}", cur_pal.name))
+                .show_ui(ui, |ui| {
+                    for i in 0..PaletteCollection::<u8>::COUNT as u8 {
+                        let p = &palette.0[i];
+                        ui.selectable_value(&mut editor_settings.selected_palette, i, format!("P{i}: {}", p.name));
+                    }
+                });
+
+            ui.add_space(6.0);
+            let pal = &palette.0[editor_settings.selected_palette];
+            // Fit all 7 palette colors on one single crisp row
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for ci in [
+                    ColorIndex::Dark,
+                    ColorIndex::Bright,
+                    ColorIndex::Skin,
+                    ColorIndex::ShirtAccent1,
+                    ColorIndex::PantsAccent2,
+                    ColorIndex::EyesAccent3,
+                    ColorIndex::Accent4,
+                ] {
+                    let c = pal[ci];
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+                    ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(c.0[0], c.0[1], c.0[2]));
+                    let stroke = if editor_settings.selected_color == ci {
+                        Stroke::new(2.0, SB_IVORY)
+                    } else {
+                        Stroke::new(1.0, SB_LINE_SOFT)
+                    };
+                    ui.painter().rect_stroke(rect, 2.0, stroke);
+                    if resp
+                        .on_hover_text(format!("{}: #{:02x}{:02x}{:02x}", slot_label(ci), c.0[0], c.0[1], c.0[2]))
+                        .clicked()
+                    {
+                        editor_settings.selected_color = ci;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("BG").size(10.5).color(SB_IVORY_MUTED));
+                for c in [pal.bg1, pal.bg2] {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 14.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(c.0[0], c.0[1], c.0[2]));
+                    ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, SB_LINE_SOFT));
+                    resp.on_hover_text(format!("#{:02x}{:02x}{:02x}", c.0[0], c.0[1], c.0[2]));
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new("BACKDROP").size(11.0).strong().color(SB_GOLD));
+            ui.add_space(2.0);
+            egui::ComboBox::from_id_source("backdrop_selector")
+                .width(ui.available_width())
+                .selected_text(editor_settings.backdrop.label())
+                .show_ui(ui, |ui| {
+                    for style in BackdropStyle::ALL {
+                        ui.selectable_value(&mut editor_settings.backdrop, style, style.label());
+                    }
+                });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new("DRAW OPTIONS").size(11.0).strong().color(SB_GOLD));
+            ui.add_space(4.0);
+            let mirror_label = if editor_settings.mirror_x { "Mirror X: ON" } else { "Mirror X: OFF" };
+            let mirror_btn = egui::Button::new(
+                RichText::new(mirror_label)
+                    .strong()
+                    .color(if editor_settings.mirror_x { SB_VOID } else { SB_IVORY }),
+            )
+            .fill(if editor_settings.mirror_x { SB_EMERALD } else { SB_PANEL_HI })
+            .stroke(Stroke::new(1.0, if editor_settings.mirror_x { SB_EMERALD } else { SB_LINE_SOFT }));
+            if ui.add_sized([ui.available_width(), 26.0], mirror_btn).on_hover_text("Shortcut: M").clicked() {
+                editor_settings.mirror_x = !editor_settings.mirror_x;
+            }
+            ui.checkbox(&mut editor_settings.show_grid, "Show Pixel Grid (H)");
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new("SAMPLES").size(11.0).strong().color(SB_GOLD));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let third_w = (ui.available_width() - 10.0) / 3.0;
+                for (lbl, preset, bg) in [
+                    ("Wizard", &PRESET_WIZARD, BackdropStyle::DungeonBricks),
+                    ("Imp", &PRESET_IMP, BackdropStyle::Gradient),
+                    ("Knight", &PRESET_KNIGHT, BackdropStyle::Spotlight),
+                ] {
+                    if ui.add_sized([third_w, 24.0], egui::Button::new(RichText::new(lbl).size(11.0))).clicked() {
+                        history.push(pixels.pixels.clone());
+                        pixels.pixels = load_preset(preset);
+                        editor_settings.backdrop = bg;
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new("SHORTCUTS").size(11.0).strong().color(SB_IVORY_MUTED));
+            ui.label(RichText::new("B Pencil   G Fill").size(10.5).color(SB_IVORY_MUTED));
+            ui.label(RichText::new("E Eraser   V Move").size(10.5).color(SB_IVORY_MUTED));
+            ui.label(RichText::new("0-7 Color  M Mirror").size(10.5).color(SB_IVORY_MUTED));
+            ui.label(RichText::new("H Grid     Cmd+Z Undo").size(10.5).color(SB_IVORY_MUTED));
+
+            ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
+        })
+        .response
+        .rect
+        .width();
+
+    occupied_screen_space.right = egui::SidePanel::right("right_panel")
+        .resizable(true)
+        .default_width(226.0)
+        .min_width(204.0)
+        .frame(
+            egui::Frame::side_top_panel(&ctx.style())
+                .fill(SB_PANEL)
+                .stroke(Stroke::new(1.0, SB_LINE_GOLD))
+                .inner_margin(egui::Margin::same(12.0)),
+        )
+        .show(ctx, |ui| {
+            ui.label(RichText::new("PREVIEW").size(11.0).strong().color(SB_EMERALD));
+            ui.add_space(4.0);
+            ui.vertical_centered(|ui| {
+                draw_mini_preview(ui, &pixels, &palette.0[editor_settings.selected_palette], editor_settings.backdrop);
+            });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new("INSPECTOR").size(11.0).strong().color(SB_EMERALD));
+            ui.add_space(4.0);
+
+            let mut filled = 0usize;
+            for y in 0..EDITOR_SIZE {
+                for x in 0..EDITOR_SIZE {
+                    if pixels[(x, y)] != ColorIndex::Empty {
+                        filled += 1;
+                    }
+                }
+            }
+            let tool_name = match *cursor_type {
+                CursorType::Move => "Move",
+                CursorType::Pencil(_) => "Pencil",
+                CursorType::FillBucket(_) => "Fill",
+                CursorType::Eraser => "Eraser",
+            };
+            let sel_ci = editor_settings.selected_color;
+            let sel_pal = &palette.0[editor_settings.selected_palette];
+            let byte_len = rle_encoded_bytes.0.bytes.len();
+            let pct_saved = if byte_len > 0 {
+                ((256.0 - byte_len as f32) / 256.0 * 100.0).round() as i32
+            } else {
+                100
+            };
+
+            egui::Frame::none()
+                .fill(SB_PANEL_DEEP)
+                .stroke(Stroke::new(1.0, SB_LINE_SOFT))
+                .rounding(Rounding::same(3.0))
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    let stat = |ui: &mut egui::Ui, k: &str, v: String, col: Color32| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(k).size(10.5).color(SB_IVORY_MUTED));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(v).size(11.0).strong().color(col));
+                            });
+                        });
+                    };
+                    stat(ui, "FILLED", format!("{filled} / {TOTAL_PIXELS}"), SB_IVORY);
+                    stat(ui, "TOOL", tool_name.to_string(), SB_GOLD);
+                    let color_txt = if sel_ci == ColorIndex::Empty {
+                        "Empty".to_string()
+                    } else {
+                        let rgb = sel_pal[sel_ci];
+                        format!("#{:02x}{:02x}{:02x}", rgb.0[0], rgb.0[1], rgb.0[2])
+                    };
+                    stat(ui, "COLOR", color_txt, SB_IVORY);
+                    stat(ui, "RLE SIZE", format!("{byte_len}B ({pct_saved}%)"), SB_EMERALD);
+                });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new("NUDGE").size(11.0).strong().color(SB_GOLD));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let q_w = (ui.available_width() - 15.0) / 4.0;
+                for (lbl, dx, dy) in [("<", -1, 0), ("^", 0, -1), ("v", 0, 1), (">", 1, 0)] {
+                    if ui.add_sized([q_w, 24.0], egui::Button::new(lbl)).clicked() {
+                        history.push(pixels.pixels.clone());
+                        pixels.pixels.shift(dx, dy);
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(RichText::new("TRANSFORM").size(11.0).strong().color(SB_GOLD));
+            ui.add_space(4.0);
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let half_w = (ui.available_width() - 6.0) / 2.0;
+                if ui.add_sized([half_w, 26.0], egui::Button::new("Flip H")).clicked() {
+                    history.push(pixels.pixels.clone());
+                    for y in 0..EDITOR_SIZE {
+                        for x in 0..(EDITOR_SIZE / 2) {
+                            let opp = EDITOR_SIZE - 1 - x;
+                            let a = pixels[(x, y)];
+                            let b = pixels[(opp, y)];
+                            pixels[(x, y)] = b;
+                            pixels[(opp, y)] = a;
+                        }
+                    }
+                }
+                if ui.add_sized([half_w, 26.0], egui::Button::new("Flip V")).clicked() {
+                    history.push(pixels.pixels.clone());
+                    for x in 0..EDITOR_SIZE {
+                        for y in 0..(EDITOR_SIZE / 2) {
+                            let opp = EDITOR_SIZE - 1 - y;
+                            let a = pixels[(x, y)];
+                            let b = pixels[(x, opp)];
+                            pixels[(x, y)] = b;
+                            pixels[(x, opp)] = a;
+                        }
+                    }
+                }
+            });
+
+            let clear_btn = egui::Button::new(RichText::new("Clear Canvas").color(SB_CRIMSON))
+                .fill(SB_PANEL_DEEP)
+                .stroke(Stroke::new(1.0, SB_CRIMSON))
+                .rounding(Rounding::same(3.0));
+            if ui.add_sized([ui.available_width(), 28.0], clear_btn).clicked() {
+                history.push(pixels.pixels.clone());
+                pixels.pixels = IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new();
+            }
+
+            ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
+        })
+        .response
+        .rect
+        .width();
 }
 
 fn setup_grid(mut commands: Commands) {
     let inner_color = Color::rgba(0xfa as f32 / 255.0, 0xf3 as f32 / 255.0, 0xe0 as f32 / 255.0, 0.11);
-    let border_color = Color::rgba(0xf0 as f32 / 255.0, 0xb4 as f32 / 255.0, 0x40 as f32 / 255.0, 0.45);
+    let border_color = Color::rgba(0xf0 as f32 / 255.0, 0xb4 as f32 / 255.0, 0x40 as f32 / 255.0, 0.55);
 
     for i in 0..=EDITOR_SIZE {
         let is_edge = i == 0 || i == EDITOR_SIZE;
         let color = if is_edge { border_color } else { inner_color };
-        let thickness = if is_edge { GRID_WIDTH * 1.6 } else { GRID_WIDTH };
+        let thickness = if is_edge { GRID_WIDTH * 2.2 } else { GRID_WIDTH };
 
-        commands.spawn(SpriteBundle {
-            transform: Transform::from_translation(Vec3::new(0., i as f32 - EDITOR_SIZE as f32 / 2., 1.)),
-            sprite: Sprite {
-                color,
-                custom_size: Some(Vec2::new(EDITOR_SIZE as f32, thickness)),
+        commands.spawn((
+            SpriteBundle {
+                transform: Transform::from_translation(Vec3::new(0., i as f32 - EDITOR_SIZE as f32 / 2., 1.)),
+                sprite: Sprite {
+                    color,
+                    custom_size: Some(Vec2::new(EDITOR_SIZE as f32, thickness)),
+                    ..default()
+                },
                 ..default()
             },
-            ..default()
-        });
+            GridLine,
+        ));
 
-        commands.spawn(SpriteBundle {
-            transform: Transform::from_translation(Vec3::new(i as f32 - EDITOR_SIZE as f32 / 2., 0., 1.)),
-            sprite: Sprite {
-                color,
-                custom_size: Some(Vec2::new(thickness, EDITOR_SIZE as f32)),
+        commands.spawn((
+            SpriteBundle {
+                transform: Transform::from_translation(Vec3::new(i as f32 - EDITOR_SIZE as f32 / 2., 0., 1.)),
+                sprite: Sprite {
+                    color,
+                    custom_size: Some(Vec2::new(thickness, EDITOR_SIZE as f32)),
+                    ..default()
+                },
                 ..default()
             },
-            ..default()
-        });
+            GridLine,
+        ));
+    }
+}
+
+fn sync_grid_visibility(
+    settings: Res<EditorSettings>,
+    mut q: Query<&mut Visibility, With<GridLine>>,
+) {
+    if settings.is_changed() {
+        let vis = if settings.show_grid { Visibility::Inherited } else { Visibility::Hidden };
+        for mut v in &mut q {
+            *v = vis;
+        }
     }
 }
 
@@ -752,8 +1142,8 @@ fn setup_system(mut commands: Commands) {
             transform: camera_transform,
             projection: OrthographicProjection {
                 scaling_mode: ScalingMode::AutoMin {
-                    min_width: EDITOR_SIZE as f32,
-                    min_height: EDITOR_SIZE as f32,
+                    min_width: EDITOR_SIZE as f32 + 2.4,
+                    min_height: EDITOR_SIZE as f32 + 2.4,
                 },
                 ..Default::default()
             },
@@ -765,34 +1155,62 @@ fn setup_system(mut commands: Commands) {
 
 fn cursor_system(
     mut mycoords: ResMut<CursorWorldCoords>,
-    // query to get the window (so we can read the current cursor position)
     q_window: Query<&Window, With<PrimaryWindow>>,
-    // query to get camera transform
     q_camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
 ) {
     let Ok((camera, camera_transform)) = q_camera.get_single() else {
         return;
     };
-
     let Ok(window) = q_window.get_single() else {
         return;
     };
 
+    let sf = window.scale_factor() as f32;
     let viewport_offset = if let Some(viewport) = &camera.viewport {
-        let pos = viewport.physical_position;
-        Vec2::new(pos.x as f32, pos.y as f32)
+        Vec2::new(viewport.physical_position.x as f32 / sf, viewport.physical_position.y as f32 / sf)
     } else {
         Vec2::ZERO
     };
 
-    // check if the cursor is inside the window and get its position
-    // then, ask bevy to convert into world coordinates, and truncate to discard Z
-    if let Some(world_position) = window.cursor_position()
-        .and_then(|cursor| camera.viewport_to_world(camera_transform, cursor-viewport_offset))
+    if let Some(world_position) = window
+        .cursor_position()
+        .and_then(|cursor| camera.viewport_to_world(camera_transform, cursor - viewport_offset))
         .map(|ray| ray.origin.truncate())
     {
         mycoords.0 = world_position;
-        // eprintln!("World coords: {}/{}", world_position.x, world_position.y);
+    }
+}
+
+#[derive(Resource)]
+struct AutoScreenshot {
+    path: Option<String>,
+    frames_waited: u32,
+    requested: bool,
+}
+
+fn auto_screenshot_system(
+    mut state: ResMut<AutoScreenshot>,
+    main_window: Query<Entity, With<PrimaryWindow>>,
+    mut screenshot_manager: ResMut<ScreenshotManager>,
+    mut exit: EventWriter<AppExit>,
+) {
+    let Some(path) = state.path.clone() else {
+        return;
+    };
+    state.frames_waited += 1;
+    if !state.requested && state.frames_waited >= 20 {
+        if let Ok(win) = main_window.get_single() {
+            if let Err(e) = screenshot_manager.save_screenshot_to_disk(win, &path) {
+                error!("Screenshot failed: {e}");
+                exit.send(AppExit);
+            }
+            state.requested = true;
+        }
+    } else if state.requested {
+        let ready = std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false);
+        if (ready && state.frames_waited >= 35) || state.frames_waited >= 180 {
+            exit.send(AppExit);
+        }
     }
 }
 
@@ -804,28 +1222,24 @@ fn update_camera_transform_system(
     let Ok(mut camera) = camera_query.get_single_mut() else {
         return;
     };
-
     let Ok(window) = windows.get_single() else {
         return;
     };
-
-    // return if window is not ready yet
     if window.width() <= 0. || window.height() <= 0. {
         return;
     }
 
-    let left_taken = occupied_screen_space.left;
-    let right_taken = occupied_screen_space.right;
-    let top_taken = occupied_screen_space.top;
-    let bottom_taken = occupied_screen_space.bottom;
-
-    let phys_x = (left_taken.max(0.0) as u32).min(window.physical_width());
-    let phys_y = (top_taken.max(0.0) as u32).min(window.physical_height());
+    // Convert egui logical panel sizes into Bevy physical viewport pixels (fixes Retina HiDPI)
+    let sf = window.scale_factor() as f32;
+    let phys_x = ((occupied_screen_space.left.max(0.0) * sf).round() as u32).min(window.physical_width());
+    let phys_y = ((occupied_screen_space.top.max(0.0) * sf).round() as u32).min(window.physical_height());
     let max_w = window.physical_width().saturating_sub(phys_x);
     let max_h = window.physical_height().saturating_sub(phys_y);
 
-    let avail_w = (window.width() - (left_taken + right_taken)).max(0.0) as u32;
-    let avail_h = (window.height() - (top_taken + bottom_taken)).max(0.0) as u32;
+    let avail_w = ((window.width() - (occupied_screen_space.left + occupied_screen_space.right)).max(0.0) * sf)
+        .round() as u32;
+    let avail_h = ((window.height() - (occupied_screen_space.top + occupied_screen_space.bottom)).max(0.0) * sf)
+        .round() as u32;
     let view_size = UVec2::new(avail_w.min(max_w), avail_h.min(max_h));
 
     if view_size.x == 0 || view_size.y == 0 {
