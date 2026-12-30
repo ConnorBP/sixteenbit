@@ -6,7 +6,10 @@
 
 - [x] Pencil, Fill bucket, Eraser, and Move tools
 - [x] Flip Horizontal and Clear Canvas actions
-- [x] Live Mirror-RLE v3 hex encoding, byte count, and `SYM`/`ASYM` badge
+- [x] Per-component layer zones (`Head` default, `Hat`, `Eyes`, `Body`, `Item`, `Full`) with live zone box (`U`), trimmed-row dim overlay, anchor ghost silhouette (`O`), and `In zone` / outside-pixel count
+- [x] `Auto` trim helper, asset slug auto-prefixing (`<layer>_<name>`), `Export [asset]` matching `gen_art_sol.py`, and `Export [palette]` matching `palettes.txt`
+- [x] 32-step `Undo`/`Redo`, live `Mirror X` draw mode (`M`), pixel grid toggle (`H`), keyboard shortcuts, nudge pad, `Flip H`/`Flip V`, and `Crown`/`Wizard`/`Imp` sample presets
+- [x] Live Mirror-RLE v3 hex encoding, byte count, savings %, `SYM`/`ASYM` badge, and inline decode status
 - [x] Copy hex and copy formatted `[asset]` fixture block to clipboard
 - [x] Paste hex string to decode back onto the canvas
 - [x] 16-palette switcher with live swatches and backdrop preview selector

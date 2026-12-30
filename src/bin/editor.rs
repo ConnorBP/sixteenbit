@@ -95,6 +95,181 @@ const PRESET_KNIGHT: [&str; 16] = [
     "................",
 ];
 
+const PRESET_CROWN: [&str; 16] = [
+    "....A..A..A.....",
+    "....AAAAAAA.....",
+    "....AEACAEA.....",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
+// Canonical base silhouettes matching head_round_chibi & body_knight_armor in fixtures/fantasy_art.txt
+const GHOST_HEAD: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    ".....XXXXX......",
+    "....XXXXXXX.....",
+    "....XXXXXXX.....",
+    "....XXXXXXX.....",
+    ".....XXXXX......",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
+const GHOST_BODY: [&str; 16] = [
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "....XXXXXXX.....",
+    "...XXXXXXXXX....",
+    "....XXXXXXX.....",
+    "....XXXXXXX.....",
+    "....XX...XX.....",
+    "....XX...XX.....",
+    "....XX...XX.....",
+    "................",
+];
+
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+pub enum LayerKind {
+    #[default]
+    Head,
+    Hat,
+    Eyes,
+    Body,
+    Item,
+    Composite,
+}
+
+impl LayerKind {
+    pub const ALL: [Self; 6] = [
+        Self::Head,
+        Self::Hat,
+        Self::Eyes,
+        Self::Body,
+        Self::Item,
+        Self::Composite,
+    ];
+
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Head => "Head",
+            Self::Hat => "Hat",
+            Self::Eyes => "Eyes",
+            Self::Body => "Body",
+            Self::Item => "Item",
+            Self::Composite => "Full",
+        }
+    }
+
+    pub const fn slug(&self) -> &'static str {
+        match self {
+            Self::Head => "head",
+            Self::Hat => "hat",
+            Self::Eyes => "eyes",
+            Self::Body => "body",
+            Self::Item => "item",
+            Self::Composite => "composite",
+        }
+    }
+
+    pub const fn default_trim(&self) -> u8 {
+        match self {
+            Self::Head => 3,
+            Self::Hat => 0,
+            Self::Eyes => 3,
+            Self::Body => 8,
+            Self::Item => 1,
+            Self::Composite => 0,
+        }
+    }
+
+    // Inclusive canonical (x0, y0, x1, y1) bounds from fantasy_art.txt & gen_art_sol.py
+    pub const fn zone(&self) -> (usize, usize, usize, usize) {
+        match self {
+            Self::Head => (4, 3, 10, 7),
+            Self::Hat => (2, 0, 12, 3),
+            Self::Eyes => (4, 3, 10, 5),
+            Self::Body => (2, 8, 12, 14),
+            Self::Item => (0, 1, 14, 14),
+            Self::Composite => (0, 0, 14, 14),
+        }
+    }
+
+    pub const fn ghost_head(&self) -> bool {
+        matches!(self, Self::Hat | Self::Eyes | Self::Body | Self::Item)
+    }
+
+    pub const fn ghost_body(&self) -> bool {
+        matches!(self, Self::Head | Self::Hat | Self::Eyes | Self::Item)
+    }
+}
+
+fn auto_trim_row(pixels: &IndexedImage<TOTAL_PIXELS, EDITOR_SIZE>) -> u8 {
+    for y in 0..EDITOR_SIZE {
+        for x in 0..EDITOR_SIZE {
+            if pixels[(x, y)] != ColorIndex::Empty {
+                return y as u8;
+            }
+        }
+    }
+    0
+}
+
+fn count_outside_zone(pixels: &IndexedImage<TOTAL_PIXELS, EDITOR_SIZE>, zone: (usize, usize, usize, usize)) -> usize {
+    let (x0, y0, x1, y1) = zone;
+    let mut out = 0usize;
+    for y in 0..EDITOR_SIZE {
+        for x in 0..EDITOR_SIZE {
+            if pixels[(x, y)] != ColorIndex::Empty && (x < x0 || x > x1 || y < y0 || y > y1) {
+                out += 1;
+            }
+        }
+    }
+    out
+}
+
+fn sanitized_asset_name(layer: LayerKind, raw: &str) -> String {
+    let slug: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    let base = if slug.is_empty() { "custom".to_string() } else { slug };
+    let prefix = format!("{}_", layer.slug());
+    if base.starts_with(&prefix) || layer == LayerKind::Composite {
+        base
+    } else {
+        format!("{prefix}{base}")
+    }
+}
+
 fn load_preset(rows: &[&str; 16]) -> IndexedImage<TOTAL_PIXELS, EDITOR_SIZE> {
     IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::from_ascii(rows, 0).unwrap_or_default()
 }
@@ -237,6 +412,10 @@ pub struct EditorSettings {
     pub backdrop: BackdropStyle,
     pub mirror_x: bool,
     pub show_grid: bool,
+    pub layer: LayerKind,
+    pub asset_name: String,
+    pub show_zone: bool,
+    pub show_ghost: bool,
 }
 
 impl Default for EditorSettings {
@@ -247,6 +426,10 @@ impl Default for EditorSettings {
             backdrop: BackdropStyle::None,
             mirror_x: false,
             show_grid: true,
+            layer: LayerKind::Head,
+            asset_name: "custom".into(),
+            show_zone: true,
+            show_ghost: true,
         }
     }
 }
@@ -271,18 +454,31 @@ struct MainCamera;
 #[derive(Component)]
 struct GridLine;
 
+#[derive(Component)]
+struct ZoneOverlay;
+
+#[derive(Resource, Default, PartialEq, Eq)]
+struct LastOverlayState {
+    layer: LayerKind,
+    trim: u8,
+    show_zone: bool,
+    show_ghost: bool,
+    initialized: bool,
+}
+
 fn main() {
     let screenshot_path = std::env::var("SIXTEENBIT_SCREENSHOT").ok();
-    let initial_pixels = if screenshot_path.is_some() {
-        load_preset(&PRESET_WIZARD)
+    let screenshot_mode = std::env::var("SIXTEENBIT_SCREENSHOT_LAYER").unwrap_or_default();
+    let (initial_layer, initial_name, initial_pixels, initial_backdrop) = if screenshot_path.is_some() {
+        if screenshot_mode == "composite" {
+            (LayerKind::Composite, "wizard".into(), load_preset(&PRESET_WIZARD), BackdropStyle::DungeonBricks)
+        } else {
+            (LayerKind::Hat, "crown".into(), load_preset(&PRESET_CROWN), BackdropStyle::Spotlight)
+        }
     } else {
-        IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new()
+        (LayerKind::Head, "custom".into(), IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new(), BackdropStyle::None)
     };
-    let initial_backdrop = if screenshot_path.is_some() {
-        BackdropStyle::DungeonBricks
-    } else {
-        BackdropStyle::None
-    };
+    let initial_trim = initial_layer.default_trim();
 
     App::new()
         .insert_resource(AutoScreenshot {
@@ -312,8 +508,11 @@ fn main() {
         .init_resource::<CursorWorldCoords>()
         .init_resource::<PalettesData>()
         .init_resource::<UndoStack>()
+        .init_resource::<LastOverlayState>()
         .insert_resource(EditorSettings {
             backdrop: initial_backdrop,
+            layer: initial_layer,
+            asset_name: initial_name,
             ..default()
         })
         .insert_resource(CursorType::Pencil(ColorIndex::Accent4))
@@ -329,6 +528,7 @@ fn main() {
                 ui_controls_system,
                 keyboard_shortcuts_system,
                 sync_grid_visibility,
+                sync_zone_overlay,
                 cursor_system,
                 update_pen_color,
                 input_system.after(cursor_system),
@@ -337,6 +537,9 @@ fn main() {
             ),
         )
         .add_plugins(EncoderPlugin)
+        .insert_resource(RLEncoderSettings {
+            vertical_trim: initial_trim,
+        })
         .run();
 }
 
@@ -383,6 +586,10 @@ fn keyboard_shortcuts_system(
         settings.mirror_x = !settings.mirror_x;
     } else if keys.just_pressed(KeyCode::H) {
         settings.show_grid = !settings.show_grid;
+    } else if keys.just_pressed(KeyCode::U) {
+        settings.show_zone = !settings.show_zone;
+    } else if keys.just_pressed(KeyCode::O) {
+        settings.show_ghost = !settings.show_ghost;
     }
 
     let color_keys = [
@@ -644,21 +851,39 @@ fn ui_controls_system(
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.menu_button("PRESETS", |ui| {
-                        if ui.button("Wizard").clicked() {
+                        if ui.button("Crown (Hat)").clicked() {
+                            history.push(pixels.pixels.clone());
+                            pixels.pixels = load_preset(&PRESET_CROWN);
+                            set.layer = LayerKind::Hat;
+                            set.asset_name = "crown".into();
+                            rle_encoder_settings.vertical_trim = LayerKind::Hat.default_trim();
+                            set.backdrop = BackdropStyle::Spotlight;
+                            ui.close_menu();
+                        }
+                        if ui.button("Wizard (Full)").clicked() {
                             history.push(pixels.pixels.clone());
                             pixels.pixels = load_preset(&PRESET_WIZARD);
+                            set.layer = LayerKind::Composite;
+                            set.asset_name = "wizard".into();
+                            rle_encoder_settings.vertical_trim = 0;
                             set.backdrop = BackdropStyle::DungeonBricks;
                             ui.close_menu();
                         }
-                        if ui.button("Classic Imp").clicked() {
+                        if ui.button("Classic Imp (Full)").clicked() {
                             history.push(pixels.pixels.clone());
                             pixels.pixels = load_preset(&PRESET_IMP);
+                            set.layer = LayerKind::Composite;
+                            set.asset_name = "classic_imp".into();
+                            rle_encoder_settings.vertical_trim = 0;
                             set.backdrop = BackdropStyle::Gradient;
                             ui.close_menu();
                         }
-                        if ui.button("Knight").clicked() {
+                        if ui.button("Knight (Full)").clicked() {
                             history.push(pixels.pixels.clone());
                             pixels.pixels = load_preset(&PRESET_KNIGHT);
+                            set.layer = LayerKind::Composite;
+                            set.asset_name = "knight".into();
+                            rle_encoder_settings.vertical_trim = 0;
                             set.backdrop = BackdropStyle::Spotlight;
                             ui.close_menu();
                         }
@@ -742,6 +967,9 @@ fn ui_controls_system(
                         {
                             rle_encoder_settings.set_changed();
                         }
+                        if ui.button("Auto").on_hover_text("Trim to topmost opaque row").clicked() {
+                            rle_encoder_settings.vertical_trim = auto_trim_row(&pixels.pixels);
+                        }
                     });
                 });
 
@@ -785,13 +1013,15 @@ fn ui_controls_system(
                 }
                 if ui
                     .button("Export [asset]")
-                    .on_hover_text("Copy formatted [asset] fixture block")
+                    .on_hover_text("Copy gen_art_sol.py-ready [asset] block")
                     .clicked()
                 {
                     let is_sym = rle_encoded_bytes.0.is_symmetric();
                     let trim = rle_encoder_settings.vertical_trim;
+                    let export_name = sanitized_asset_name(editor_settings.layer, &editor_settings.asset_name);
+                    let layer_slug = editor_settings.layer.slug();
                     let mut block = format!(
-                        "[asset]\nname: custom_asset\nlayer: custom\ntrim: {trim}\nsymmetric: {is_sym}\nnotes: Mirror-RLE v3 ({}B): {}\n",
+                        "[asset]\nname: {export_name}\nlayer: {layer_slug}\ntrim: {trim}\nsymmetric: {is_sym}\nnotes: Mirror-RLE v3 ({}B): {}\n",
                         rle_encoded_bytes.0.byte_len(),
                         rle_encoded_string.0
                     );
@@ -818,10 +1048,83 @@ fn ui_controls_system(
             egui::Frame::side_top_panel(&ctx.style())
                 .fill(SB_PANEL)
                 .stroke(Stroke::new(1.0, SB_LINE_GOLD))
-                .inner_margin(egui::Margin::same(12.0)),
+                .inner_margin(egui::Margin::symmetric(12.0, 9.0)),
         )
         .show(ctx, |ui| {
-            ui.label(RichText::new("PALETTE").size(11.0).strong().color(SB_GOLD));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new("LAYER ZONE").size(11.0).strong().color(SB_EMERALD));
+            ui.add_space(4.0);
+            let cell_w = (ui.available_width() - 10.0) / 3.0;
+            for chunk in LayerKind::ALL.chunks(3) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for &lk in chunk {
+                        let active = editor_settings.layer == lk;
+                        let btn = egui::Button::new(
+                            RichText::new(lk.label())
+                                .size(11.0)
+                                .strong()
+                                .color(if active { SB_VOID } else { SB_IVORY }),
+                        )
+                        .fill(if active { SB_EMERALD } else { SB_PANEL_HI })
+                        .stroke(Stroke::new(1.0, if active { SB_EMERALD } else { SB_LINE_SOFT }));
+                        if ui.add_sized([cell_w, 24.0], btn).clicked() {
+                            editor_settings.layer = lk;
+                            rle_encoder_settings.vertical_trim = if lk == LayerKind::Item {
+                                auto_trim_row(&pixels.pixels).max(1)
+                            } else {
+                                lk.default_trim()
+                            };
+                        }
+                    }
+                });
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Name").size(10.5).color(SB_IVORY_MUTED));
+                ui.add(
+                    TextEdit::singleline(&mut editor_settings.asset_name)
+                        .hint_text("asset_slug")
+                        .desired_width(ui.available_width()),
+                );
+            });
+            let preview_id = sanitized_asset_name(editor_settings.layer, &editor_settings.asset_name);
+            ui.label(RichText::new(format!("-> {preview_id}")).size(10.0).color(SB_IVORY_MUTED));
+
+            ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("PALETTE").size(11.0).strong().color(SB_GOLD));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(RichText::new("Export").size(10.0)).small())
+                        .on_hover_text("Copy [palette] block for palettes.txt")
+                        .clicked()
+                    {
+                        let p = &palette.0[editor_settings.selected_palette];
+                        let hex = |c: ::image::Rgb<u8>| {
+                            format!("#{:02x}{:02x}{:02x}", c.0[0], c.0[1], c.0[2])
+                        };
+                        let block = format!(
+                            "[palette]\nid: {}\nname: {}\n#: {}\nW: {}\nS: {}\nC: {}\nP: {}\nE: {}\nA: {}\nBG1: {}\nBG2: {}\n",
+                            editor_settings.selected_palette,
+                            p.name,
+                            hex(p[ColorIndex::Dark]),
+                            hex(p[ColorIndex::Bright]),
+                            hex(p[ColorIndex::Skin]),
+                            hex(p[ColorIndex::ShirtAccent1]),
+                            hex(p[ColorIndex::PantsAccent2]),
+                            hex(p[ColorIndex::EyesAccent3]),
+                            hex(p[ColorIndex::Accent4]),
+                            hex(p.bg1),
+                            hex(p.bg2),
+                        );
+                        ui.output_mut(|out| out.copied_text = block);
+                    }
+                });
+            });
             ui.add_space(2.0);
             let cur_idx = editor_settings.selected_palette as usize;
             let cur_pal = &palette.0[editor_settings.selected_palette];
@@ -877,9 +1180,9 @@ fn ui_controls_system(
                 }
             });
 
-            ui.add_space(10.0);
+            ui.add_space(3.0);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(3.0);
             ui.label(RichText::new("BACKDROP").size(11.0).strong().color(SB_GOLD));
             ui.add_space(2.0);
             egui::ComboBox::from_id_source("backdrop_selector")
@@ -891,9 +1194,9 @@ fn ui_controls_system(
                     }
                 });
 
-            ui.add_space(10.0);
+            ui.add_space(3.0);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(3.0);
             ui.label(RichText::new("DRAW OPTIONS").size(11.0).strong().color(SB_GOLD));
             ui.add_space(4.0);
             let mirror_label = if editor_settings.mirror_x { "Mirror X: ON" } else { "Mirror X: OFF" };
@@ -908,38 +1211,42 @@ fn ui_controls_system(
                 editor_settings.mirror_x = !editor_settings.mirror_x;
             }
             ui.checkbox(&mut editor_settings.show_grid, "Show Pixel Grid (H)");
+            ui.checkbox(&mut editor_settings.show_zone, "Show Layer Zone (U)");
+            ui.checkbox(&mut editor_settings.show_ghost, "Anchor Ghost (O)");
 
-            ui.add_space(10.0);
+            ui.add_space(3.0);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(3.0);
             ui.label(RichText::new("SAMPLES").size(11.0).strong().color(SB_GOLD));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let third_w = (ui.available_width() - 10.0) / 3.0;
-                for (lbl, preset, bg) in [
-                    ("Wizard", &PRESET_WIZARD, BackdropStyle::DungeonBricks),
-                    ("Imp", &PRESET_IMP, BackdropStyle::Gradient),
-                    ("Knight", &PRESET_KNIGHT, BackdropStyle::Spotlight),
+                for (lbl, preset, layer, slug, bg) in [
+                    ("Crown", &PRESET_CROWN, LayerKind::Hat, "crown", BackdropStyle::Spotlight),
+                    ("Wizard", &PRESET_WIZARD, LayerKind::Composite, "wizard", BackdropStyle::DungeonBricks),
+                    ("Imp", &PRESET_IMP, LayerKind::Composite, "classic_imp", BackdropStyle::Gradient),
                 ] {
                     if ui.add_sized([third_w, 24.0], egui::Button::new(RichText::new(lbl).size(11.0))).clicked() {
                         history.push(pixels.pixels.clone());
                         pixels.pixels = load_preset(preset);
+                        editor_settings.layer = layer;
+                        editor_settings.asset_name = slug.into();
+                        rle_encoder_settings.vertical_trim = layer.default_trim();
                         editor_settings.backdrop = bg;
                     }
                 }
             });
 
-            ui.add_space(10.0);
+            ui.add_space(3.0);
             ui.separator();
-            ui.add_space(6.0);
-            ui.label(RichText::new("SHORTCUTS").size(11.0).strong().color(SB_IVORY_MUTED));
-            ui.label(RichText::new("B Pencil   G Fill").size(10.5).color(SB_IVORY_MUTED));
-            ui.label(RichText::new("E Eraser   V Move").size(10.5).color(SB_IVORY_MUTED));
-            ui.label(RichText::new("0-7 Color  M Mirror").size(10.5).color(SB_IVORY_MUTED));
-            ui.label(RichText::new("H Grid     Cmd+Z Undo").size(10.5).color(SB_IVORY_MUTED));
-
-            ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
+            ui.add_space(3.0);
+            ui.label(RichText::new("SHORTCUTS").size(10.5).strong().color(SB_IVORY_MUTED));
+            ui.label(RichText::new("B Pen  G Fill  E Erase").size(10.0).color(SB_IVORY_MUTED));
+            ui.label(RichText::new("V Move 0-7 Col M Mir").size(10.0).color(SB_IVORY_MUTED));
+            ui.label(RichText::new("H Grid U Zone  O Ghost").size(10.0).color(SB_IVORY_MUTED));
+            ui.label(RichText::new("Cmd+Z Undo  Cmd+Sh+Z").size(10.0).color(SB_IVORY_MUTED));
+            });
         })
         .response
         .rect
@@ -1015,6 +1322,15 @@ fn ui_controls_system(
                     };
                     stat(ui, "COLOR", color_txt, SB_IVORY);
                     stat(ui, "RLE SIZE", format!("{byte_len}B ({pct_saved}%)"), SB_EMERALD);
+                    let zone = editor_settings.layer.zone();
+                    let out_px = count_outside_zone(&pixels.pixels, zone);
+                    stat(ui, "ZONE", format!("{}..{} x {}..{}", zone.0, zone.2, zone.1, zone.3), SB_IVORY);
+                    stat(
+                        ui,
+                        "FIT",
+                        if out_px == 0 { "In zone".into() } else { format!("{out_px} px out") },
+                        if out_px == 0 { SB_EMERALD } else { SB_GOLD },
+                    );
                 });
 
             ui.add_space(10.0);
@@ -1129,6 +1445,117 @@ fn sync_grid_visibility(
         let vis = if settings.show_grid { Visibility::Inherited } else { Visibility::Hidden };
         for mut v in &mut q {
             *v = vis;
+        }
+    }
+}
+
+fn sync_zone_overlay(
+    mut commands: Commands,
+    settings: Res<EditorSettings>,
+    rle_settings: Res<RLEncoderSettings>,
+    mut last: ResMut<LastOverlayState>,
+    existing: Query<Entity, With<ZoneOverlay>>,
+) {
+    let cur = LastOverlayState {
+        layer: settings.layer,
+        trim: rle_settings.vertical_trim,
+        show_zone: settings.show_zone,
+        show_ghost: settings.show_ghost,
+        initialized: true,
+    };
+    if *last == cur {
+        return;
+    }
+    *last = cur;
+
+    for e in &existing {
+        commands.entity(e).despawn();
+    }
+
+    // Translucent anchor ghost silhouette so hats, eyes, bodies, and items align cleanly
+    if settings.show_ghost {
+        let ghost_color = Color::rgba(0xfa as f32 / 255.0, 0xf3 as f32 / 255.0, 0xe0 as f32 / 255.0, 0.14);
+        let draw_ghost = |commands: &mut Commands, rows: &[&str; 16]| {
+            for (y, row) in rows.iter().enumerate() {
+                for (x, ch) in row.chars().enumerate() {
+                    if ch != '.' {
+                        commands.spawn((
+                            SpriteBundle {
+                                transform: Transform::from_translation(Vec3::new(
+                                    x as f32 - 7.5,
+                                    7.5 - y as f32,
+                                    1.1,
+                                )),
+                                sprite: Sprite {
+                                    color: ghost_color,
+                                    custom_size: Some(Vec2::splat(0.96)),
+                                    ..default()
+                                },
+                                ..default()
+                            },
+                            ZoneOverlay,
+                        ));
+                    }
+                }
+            }
+        };
+        if settings.layer.ghost_head() {
+            draw_ghost(&mut commands, &GHOST_HEAD);
+        }
+        if settings.layer.ghost_body() {
+            draw_ghost(&mut commands, &GHOST_BODY);
+        }
+    }
+
+    // Dim top rows above vertical_trim so trimmed space is unmistakable
+    if rle_settings.vertical_trim > 0 {
+        let h = rle_settings.vertical_trim as f32;
+        commands.spawn((
+            SpriteBundle {
+                transform: Transform::from_translation(Vec3::new(0.0, 8.0 - h / 2.0, 1.2)),
+                sprite: Sprite {
+                    color: Color::rgba(0.06, 0.03, 0.09, 0.42),
+                    custom_size: Some(Vec2::new(EDITOR_SIZE as f32, h)),
+                    ..default()
+                },
+                ..default()
+            },
+            ZoneOverlay,
+        ));
+    }
+
+    // Crisp emerald bounding box for the active component's canonical zone
+    if settings.show_zone {
+        let (x0, y0, x1, y1) = settings.layer.zone();
+        let left = x0 as f32 - 8.0;
+        let right = (x1 + 1) as f32 - 8.0;
+        let top = 8.0 - y0 as f32;
+        let bottom = 8.0 - (y1 + 1) as f32;
+        let w = right - left;
+        let h = top - bottom;
+        let cx = (left + right) / 2.0;
+        let cy = (top + bottom) / 2.0;
+        let t = 0.09;
+        let zc = Color::rgba(0x39 as f32 / 255.0, 0xd9 as f32 / 255.0, 0xa9 as f32 / 255.0, 0.92);
+
+        for (px, py, sw, sh) in [
+            (cx, top, w + t, t),
+            (cx, bottom, w + t, t),
+            (left, cy, t, h + t),
+            (right, cy, t, h + t),
+        ] {
+            commands.spawn((
+                SpriteBundle {
+                    transform: Transform::from_translation(Vec3::new(px, py, 1.5)),
+                    sprite: Sprite {
+                        color: zc,
+                        custom_size: Some(Vec2::new(sw, sh)),
+                        ..default()
+                    },
+                    ..default()
+                },
+                ZoneOverlay,
+            ));
         }
     }
 }
