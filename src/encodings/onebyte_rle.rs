@@ -19,12 +19,12 @@ pub const RUN_LENGTH_MASK: u8 = RUN_LENGTH_LIMIT - 1;
 
 /// Structure representing an image encoded with the 1-byte-per-run color RLE format.
 ///
-/// Format (`Mirror-RLE` v3 — 16x16 max, 100% backward-compatible with v2):
+/// Format (`Mirror-RLE` v3, 16x16 max, 100% backward-compatible with v2):
 /// - Byte 0 (bijective 1-byte header, `hi = b0 >> 4`, `lo = b0 & 0x0F`):
-///   - If `hi + lo <= 15` (136 states — **asymmetric**, identical to v2):
+///   - If `hi + lo <= 15` (136 states, **asymmetric**, identical to v2):
 ///     `is_symmetric = false`, `left_offset = hi` (`0..=15`), `encoded_width = lo` (`0..=15`),
 ///     `real_width = encoded_width + 1` (`1..=16`), `decode_width = real_width`.
-///   - If `hi + lo >= 16` (120 states — **horizontally mirror-symmetric**):
+///   - If `hi + lo >= 16` (120 states, **horizontally mirror-symmetric**):
 ///     `is_symmetric = true`, `left_offset = 15 - hi` (`0..=14`), `encoded_width = 16 - lo` (`1..=15`),
 ///     `real_width = encoded_width + 1` (`2..=16`), `decode_width = ceil(real_width / 2)`.
 ///     Odd widths store the center column once.
@@ -166,7 +166,7 @@ impl OneByteRle {
 
     /// Writes the first (header) byte using the `Mirror-RLE` v3 bijective encoding.
     pub fn push_header_v3(&mut self, sym: bool, offset: u8, encode_width: u8) {
-        debug_assert!(self.bytes.is_empty());
+        assert!(self.bytes.is_empty(), "header already pushed");
         let header_byte = Self::encode_header_v3(sym, offset, encode_width);
         self.header_offset = offset;
         self.header_width = encode_width;
@@ -175,7 +175,10 @@ impl OneByteRle {
 
     /// Pushes one run byte after the header.
     pub fn push_pixel_run(&mut self, pixel_run: &RunByte) {
-        debug_assert!(!self.bytes.is_empty());
+        assert!(
+            !self.bytes.is_empty(),
+            "push_header must be called before push_pixel_run"
+        );
         self.bytes.push(pixel_run.get());
     }
 
@@ -218,6 +221,11 @@ impl RunByte {
     }
 
     pub fn get(&self) -> u8 {
+        assert!(
+            (1..=RUN_LENGTH_LIMIT).contains(&self.run_length),
+            "run_length out of range 1..={RUN_LENGTH_LIMIT}: {}",
+            self.run_length
+        );
         ((self.color as u8) << 5) | ((self.run_length - 1) & RUN_LENGTH_MASK)
     }
 
@@ -251,6 +259,10 @@ pub fn rle_on_indexed<const PIXELS: usize, const WIDTH: usize>(
     trim: u8,
     overwrite: bool,
 ) {
+    assert!(
+        WIDTH > 0 && PIXELS % WIDTH == 0,
+        "invalid dimensions: PIXELS={PIXELS}, WIDTH={WIDTH}"
+    );
     let Some(&header_byte) = rle.bytes.first() else {
         return;
     };
@@ -317,8 +329,8 @@ pub fn indexed_to_rle<const PIXELS: usize, const WIDTH: usize>(
     image: &IndexedImage<PIXELS, WIDTH>,
 ) -> OneByteRle {
     assert!(
-        WIDTH <= WIDTH_LIMIT as usize,
-        "Mirror-RLE v3 supports max width {WIDTH_LIMIT}, got {WIDTH}"
+        WIDTH > 0 && WIDTH <= WIDTH_LIMIT as usize && PIXELS % WIDTH == 0,
+        "Mirror-RLE v3 requires 1 <= WIDTH <= {WIDTH_LIMIT} and PIXELS % WIDTH == 0, got PIXELS={PIXELS}, WIDTH={WIDTH}"
     );
 
     let height = PIXELS / WIDTH;

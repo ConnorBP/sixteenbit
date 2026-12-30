@@ -477,7 +477,7 @@ fn legacy_v1_sample_character_matches_art_classic() {
     let v1_w = (raw[0] & 0x1F) as u8;
     assert_eq!((v1_off, v1_w), (2, 8));
 
-    // Re-pack just the header into v2 (4b off, 4b width) — run bytes are identical!
+    // Re-pack just the header into v2 (4b off, 4b width); run bytes are identical!
     let mut v2_bytes = raw.clone();
     v2_bytes[0] = (v1_off << 4) | v1_w;
     let v2 = OneByteRle::new_with_bytes(v2_bytes).unwrap();
@@ -602,4 +602,176 @@ fn palette_collection_has_16_distinct_palettes() {
             seen.push(rgb);
         }
     }
+}
+
+#[test]
+fn palette_get_and_collection_bounds() {
+    use sixteenbit_encoding::types::PaletteCollection;
+    let palettes = PaletteCollection::<u8>::default();
+    assert!(palettes.get(0).is_some());
+    assert!(palettes.get(15).is_some());
+    assert!(palettes.get(16).is_none());
+
+    let p0 = palettes.get(0).unwrap();
+    assert_eq!(p0.get(ColorIndex::Empty), None);
+    assert_eq!(p0.get(ColorIndex::Dark), Some(&p0[ColorIndex::Dark]));
+    assert_eq!(p0.get(ColorIndex::Accent4), Some(&p0[ColorIndex::Accent4]));
+}
+
+#[test]
+#[should_panic(expected = "ColorIndex::Empty")]
+fn palette_index_empty_panics_cleanly() {
+    use sixteenbit_encoding::types::Palette;
+    let p = Palette::<u8>::default();
+    let _ = p[ColorIndex::Empty];
+}
+
+#[test]
+fn palettes_fixture_matches_rust_palette_collection() {
+    use sixteenbit_encoding::types::PaletteCollection;
+    let text = include_str!("../fixtures/palettes.txt");
+    let palettes = PaletteCollection::<u8>::default();
+
+    let parse_hex = |s: &str| -> [u8; 3] {
+        let b = hex::decode(s.trim().trim_start_matches('#')).expect("valid hex rgb");
+        [b[0], b[1], b[2]]
+    };
+
+    let mut parsed_count = 0usize;
+    let mut cur_id: Option<u8> = None;
+    let mut cur_name = String::new();
+    let mut cur_colors: [Option<[u8; 3]>; 9] = [None; 9];
+
+    let check_entry = |id: u8, name: &str, colors: [Option<[u8; 3]>; 9]| {
+        let p = palettes.get(id).expect("palette id in range");
+        assert_eq!(p.name, name);
+        let slots = [
+            ColorIndex::Dark,
+            ColorIndex::Bright,
+            ColorIndex::Skin,
+            ColorIndex::ShirtAccent1,
+            ColorIndex::PantsAccent2,
+            ColorIndex::EyesAccent3,
+            ColorIndex::Accent4,
+        ];
+        for (i, ci) in slots.into_iter().enumerate() {
+            assert_eq!(p[ci].0, colors[i].expect("missing fg slot"), "P{id} {ci}");
+        }
+        assert_eq!(p.bg1.0, colors[7].expect("missing BG1"), "P{id} BG1");
+        assert_eq!(p.bg2.0, colors[8].expect("missing BG2"), "P{id} BG2");
+    };
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line == "[palette]" {
+            if let Some(id) = cur_id.take() {
+                check_entry(id, &cur_name, cur_colors);
+                parsed_count += 1;
+            }
+            cur_name.clear();
+            cur_colors = [None; 9];
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("#:") {
+            cur_colors[0] = Some(parse_hex(v));
+        } else if line.is_empty() || line.starts_with('#') {
+            continue;
+        } else if let Some((k, v)) = line.split_once(':') {
+            match k.trim() {
+                "id" => cur_id = Some(v.trim().parse().expect("valid palette id")),
+                "name" => cur_name = v.trim().to_string(),
+                "W" => cur_colors[1] = Some(parse_hex(v)),
+                "S" => cur_colors[2] = Some(parse_hex(v)),
+                "C" => cur_colors[3] = Some(parse_hex(v)),
+                "P" => cur_colors[4] = Some(parse_hex(v)),
+                "E" => cur_colors[5] = Some(parse_hex(v)),
+                "A" => cur_colors[6] = Some(parse_hex(v)),
+                "BG1" => cur_colors[7] = Some(parse_hex(v)),
+                "BG2" => cur_colors[8] = Some(parse_hex(v)),
+                _ => {}
+            }
+        }
+    }
+    if let Some(id) = cur_id.take() {
+        check_entry(id, &cur_name, cur_colors);
+        parsed_count += 1;
+    }
+    assert_eq!(parsed_count, 16);
+}
+
+#[test]
+fn enumerate_pixels_size_hint_and_fused() {
+    let mut img = IndexedImage::<N, W>::new();
+    img[(3, 2)] = ColorIndex::Dark;
+
+    let mut it = img.enumerate_pixels();
+    assert_eq!(it.size_hint(), (N, Some(N)));
+    for expected_idx in 0..N {
+        let (x, y, p) = it.next().expect("pixel");
+        assert_eq!((x as usize, y as usize), (expected_idx % W, expected_idx / W));
+        if (x, y) == (3, 2) {
+            assert_eq!(*p, ColorIndex::Dark);
+        }
+        let rem = N - 1 - expected_idx;
+        assert_eq!(it.size_hint(), (rem, Some(rem)));
+    }
+    assert!(it.next().is_none());
+    assert!(it.next().is_none());
+
+    let mut mut_it = img.enumerate_pixels_mut();
+    assert_eq!(mut_it.size_hint(), (N, Some(N)));
+    let refs: Vec<_> = mut_it.by_ref().collect();
+    assert_eq!(refs.len(), N);
+    assert_eq!(mut_it.size_hint(), (0, Some(0)));
+    assert!(mut_it.next().is_none());
+}
+
+#[test]
+#[should_panic(expected = "out of bounds")]
+fn indexed_image_x_oob_panics() {
+    let img = IndexedImage::<N, W>::new();
+    let _ = img[(W, 0)];
+}
+
+#[test]
+#[should_panic(expected = "bounding box exceeds 16px width")]
+fn encode_header_v3_rejects_overflow_box() {
+    let _ = OneByteRle::encode_header_v3(false, 10, 10);
+}
+
+#[test]
+#[should_panic(expected = "symmetric header requires width >= 2")]
+fn encode_header_v3_rejects_sym_width_1() {
+    let _ = OneByteRle::encode_header_v3(true, 0, 0);
+}
+
+#[test]
+#[should_panic(expected = "run_length out of range")]
+fn run_byte_new_rejects_zero() {
+    let _ = RunByte::new(ColorIndex::Dark, 0);
+}
+
+#[test]
+#[should_panic(expected = "run_length out of range")]
+fn run_byte_get_rejects_invalid_direct_field() {
+    let bad = RunByte {
+        color: ColorIndex::Dark,
+        run_length: 0,
+    };
+    let _ = bad.get();
+}
+
+#[test]
+#[should_panic(expected = "push_header must be called before push_pixel_run")]
+fn push_pixel_run_before_header_panics() {
+    let mut rle = OneByteRle::new();
+    rle.push_pixel_run(&RunByte::new(ColorIndex::Dark, 1));
+}
+
+#[test]
+#[should_panic(expected = "header already pushed")]
+fn double_push_header_panics() {
+    let mut rle = OneByteRle::new();
+    rle.push_header_v3(false, 0, 0);
+    rle.push_header_v3(false, 0, 0);
 }

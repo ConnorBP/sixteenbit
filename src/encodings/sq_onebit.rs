@@ -100,7 +100,7 @@ impl SqOneBitMask {
     pub fn from_indexed<const N: usize, const W: usize>(
         image: &IndexedImage<N, W>,
     ) -> Result<Self, SqOneBitError> {
-        if W * W != N {
+        if W.checked_mul(W) != Some(N) {
             return Err(SqOneBitError::InvalidSize(W));
         }
         let mut mask = Self::new(W)?;

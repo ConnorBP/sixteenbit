@@ -19,11 +19,9 @@ pub fn world_to_grid(world_pos: Vec2) -> Option<(usize,usize)> {
     // y is flipped for some reason
     let y = (-world_pos.y) + EDITOR_SIZE as f32 / 2.;
 
-    // return in bounds result or None
-    if x < 0. || x >= EDITOR_SIZE as f32
-    || y < 0. || y >= EDITOR_SIZE as f32 {
-        return None;
+    if x < 0. || x >= EDITOR_SIZE as f32 || y < 0. || y >= EDITOR_SIZE as f32 {
+        None
     } else {
-        return Some((x as usize, y as usize))
+        Some((x as usize, y as usize))
     }
 }

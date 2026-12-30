@@ -143,32 +143,30 @@ impl<const N: usize, const W: usize> IndexedImage<N,W> {
     }
 }
 
-impl<const N: usize, const W: usize> Default for IndexedImage<N,W> {
+impl<const N: usize, const W: usize> Default for IndexedImage<N, W> {
     fn default() -> Self {
-        Self {
-            vertical_trim: 0,
-            resolution: [W as u8,(N/W) as u8],
-            pixels: std::array::from_fn::<_,N,_>(|_| ColorIndex::Empty)
-        }
+        Self::new()
     }
 }
 
-impl<const N: usize,const W: usize> IndexedImage<N,W> {
+impl<const N: usize, const W: usize> IndexedImage<N, W> {
     pub fn new() -> Self {
-        // panic if the inputted pixel count is not the same as array size
-        // sadly static assertions are not working here
-        // debug_assert_eq!(W as usize * H as usize, N);
+        assert!(
+            W > 0 && N % W == 0 && W <= u8::MAX as usize && N / W <= u8::MAX as usize,
+            "invalid IndexedImage dimensions: N={N}, W={W}"
+        );
         IndexedImage {
             vertical_trim: 0,
-            resolution: [W as u8,(N/W) as u8],
-            pixels: std::array::from_fn::<_,N,_>(|_| ColorIndex::Empty),
+            resolution: [W as u8, (N / W) as u8],
+            pixels: std::array::from_fn::<_, N, _>(|_| ColorIndex::Empty),
         }
     }
-    pub fn enumerate_pixels(&self) -> EnumerateIndexedImage<N,W> {
+    pub fn enumerate_pixels(&self) -> EnumerateIndexedImage<'_, N, W> {
         EnumerateIndexedImage {
-            image: self,
+            width: self.resolution[0],
             x: 0,
             y: 0,
+            iter: self.pixels.iter(),
         }
     }
 
@@ -251,77 +249,51 @@ impl<const N: usize,const W: usize> IndexedImage<N,W> {
     }
 }
 
-impl<const N: usize, const W: usize> Index<(usize, usize)> for IndexedImage<N,W> {
+impl<const N: usize, const W: usize> Index<(usize, usize)> for IndexedImage<N, W> {
     type Output = ColorIndex;
 
-    fn index(&self, index: (usize, usize)) -> &Self::Output {
-        // total pixel count (N) must always be divisible by WIDTH
-        debug_assert_eq!(N % W, 0);
-
-        // calculate flat index into the array
-        let index = 
-            self.resolution[0] as usize // width
-            * index.1 // y
-            + index.0; // x
-
-        &self.pixels[index]
+    fn index(&self, (x, y): (usize, usize)) -> &Self::Output {
+        let w = self.resolution[0] as usize;
+        let h = self.resolution[1] as usize;
+        assert!(x < w && y < h, "pixel ({x}, {y}) out of bounds for {w}x{h}");
+        &self.pixels[w * y + x]
     }
 }
 
-impl<const N: usize, const W: usize> IndexMut<(usize, usize)> for IndexedImage<N,W> {
-    fn index_mut(&mut self, index: (usize, usize)) -> &mut ColorIndex {
-        // total pixel count (N) must always be divisible by WIDTH
-        debug_assert_eq!(N % W, 0);
-
-        // calculate flat index into the array
-        let index = 
-            self.resolution[0] as usize // width
-            * index.1 // y
-            + index.0; // x
-
-        &mut self.pixels[index]
+impl<const N: usize, const W: usize> IndexMut<(usize, usize)> for IndexedImage<N, W> {
+    fn index_mut(&mut self, (x, y): (usize, usize)) -> &mut ColorIndex {
+        let w = self.resolution[0] as usize;
+        let h = self.resolution[1] as usize;
+        assert!(x < w && y < h, "pixel ({x}, {y}) out of bounds for {w}x{h}");
+        &mut self.pixels[w * y + x]
     }
 }
 
-/// for enumerating pixel contents with ease.
-/// Based on the enumerate pixels system of the image crate.
 pub struct EnumerateIndexedImage<'a, const N: usize, const W: usize> {
-    image: &'a IndexedImage<N,W>,
+    width: u8,
     x: u8,
     y: u8,
+    iter: std::slice::Iter<'a, ColorIndex>,
 }
 
-impl<'a, const N: usize, const W: usize> Iterator for EnumerateIndexedImage<'a,N,W> {
-    type Item = (u8,u8, &'a ColorIndex);
+impl<'a, const N: usize, const W: usize> Iterator for EnumerateIndexedImage<'a, N, W> {
+    type Item = (u8, u8, &'a ColorIndex);
 
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.x >= self.image.resolution[0] {
+        let pixel = self.iter.next()?;
+        if self.x >= self.width {
             self.x = 0;
             self.y += 1;
         }
         let (x, y) = (self.x, self.y);
         self.x += 1;
-        
-        // calculate flat index into the array
-        let index = 
-            self.image.resolution[0] as usize // width
-            * y as usize
-            + x as usize;
-
-        // stop when we run out of pixels
-        if index >= N {
-            return None;
-        }
-        
-        // info!("enumerating pixel {x} {y}");
-        Some((x,y,&self.image[(x as usize, y as usize)]))
+        Some((x, y, pixel))
     }
 
     #[inline(always)]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let len = self.image.resolution[0] as usize * self.image.resolution[1] as usize;
-        (len, Some(len))
+        self.iter.size_hint()
     }
 }
 
@@ -360,6 +332,10 @@ pub struct PaletteCollection<T> {
 
 impl<T> PaletteCollection<T> {
     pub const COUNT: usize = 16;
+
+    pub fn get(&self, index: u8) -> Option<&Palette<T>> {
+        self.palettes.get(index as usize)
+    }
 
     pub fn iter(&self) -> std::slice::Iter<'_, Palette<T>> {
         self.palettes.iter()
@@ -437,9 +413,9 @@ impl<T> Palette<T> {
 impl<T> Index<ColorIndex> for Palette<T> {
     type Output = image::Rgb<T>;
 
-    /// fails if you try to index EmptyBrush
     fn index(&self, index: ColorIndex) -> &Self::Output {
-        &self.contents[index as usize -1]
+        self.get(index)
+            .expect("cannot index Palette with ColorIndex::Empty; use Palette::get")
     }
 }
 

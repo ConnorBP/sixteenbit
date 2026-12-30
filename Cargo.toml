@@ -10,7 +10,6 @@ name = "sixteenbit_encoding"
 [[bin]]
 name = "editor"
 required-features = ["gui", "dynamic_linking"]
-build = "build.rs"
 
 # Enable a small amount of optimization in debug mode
 [profile.dev]
