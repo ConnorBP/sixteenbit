@@ -2,7 +2,7 @@
 
 Rust library (`sixteenbit_encoding`) and Bevy pixel editor (`SIXTEENBIT Studio`) for 16x16 indexed-color pixel art stored in compact Mirror-RLE v3 bytecode. These assets are combined on-chain in `sixteenbit-eth` using a 32-bit DNA integer.
 
-![SIXTEENBIT Studio pixel editor](./screenshot.png)
+![SIXTEENBIT Studio pixel editor](./docs/studio.png)
 
 ## Running
 
