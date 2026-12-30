@@ -1,25 +1,43 @@
-use bevy::log::{info, warn};
 use crate::types::{ColorIndex, IndexedImage};
 use bytemuck::Contiguous;
 
-// run length must be within 5 bits, so less than 0x20
-const RUN_LENGTH_LIMIT: u8 = 0x1 << 5;
-const OFFSET_LIMIT: u8 = 0x1 << 3;
-const WIDTH_MASK: u8 = (0x1 << 5)-1;
-const RUN_LENGTH_MASK: u8 = (0x1 << 5)-1;
+/// Number of bits reserved for `left_offset` in the 1-byte header (0..=15).
+pub const HEADER_OFFSET_BITS: u8 = 4;
+/// Number of bits reserved for `encoded_width` in the 1-byte header (0..=15, representing width 1..=16).
+pub const HEADER_WIDTH_BITS: u8 = 4;
+/// Maximum exclusive value for `left_offset` (max stored value is 15).
+pub const OFFSET_LIMIT: u8 = 1 << HEADER_OFFSET_BITS;
+/// Maximum exclusive value for `encoded_width` (max stored value is 15, real width 16).
+pub const WIDTH_LIMIT: u8 = 1 << HEADER_WIDTH_BITS;
+/// Bit mask for extracting `encoded_width` from the header byte.
+pub const WIDTH_MASK: u8 = WIDTH_LIMIT - 1;
 
+/// Maximum run length representable in a single run byte (5 bits store `run_length - 1`, so 1..=32).
+pub const RUN_LENGTH_LIMIT: u8 = 1 << 5;
+/// Bit mask for extracting `run_length - 1` from a run byte.
+pub const RUN_LENGTH_MASK: u8 = RUN_LENGTH_LIMIT - 1;
 
-/// Structure representing an image encoded with my Domain Specific 1Byte-per-run Color RLE encoding
-#[derive(Default, Clone)]
+/// Structure representing an image encoded with the 1-byte-per-run color RLE format.
+///
+/// Format (`Mirror-RLE` v3 — 16x16 max, 100% backward-compatible with v2):
+/// - Byte 0 (bijective 1-byte header, `hi = b0 >> 4`, `lo = b0 & 0x0F`):
+///   - If `hi + lo <= 15` (136 states — **asymmetric**, identical to v2):
+///     `is_symmetric = false`, `left_offset = hi` (`0..=15`), `encoded_width = lo` (`0..=15`),
+///     `real_width = encoded_width + 1` (`1..=16`), `decode_width = real_width`.
+///   - If `hi + lo >= 16` (120 states — **horizontally mirror-symmetric**):
+///     `is_symmetric = true`, `left_offset = 15 - hi` (`0..=14`), `encoded_width = 16 - lo` (`1..=15`),
+///     `real_width = encoded_width + 1` (`2..=16`), `decode_width = ceil(real_width / 2)`.
+///     Odd widths store the center column once.
+/// - Bytes 1..N (runs): top 3 bits = `ColorIndex` (0..=7), bottom 5 bits = `run_length - 1` (0..=31, real length = +1).
+/// - Runs wrap across `decode_width` starting at `(x = left_offset, y = vertical_trim)`.
+/// - Trailing `ColorIndex::Empty` runs are omitted on encode and inferred as empty on decode.
+/// - `vertical_trim` is external to the encoding and must be supplied at decode time.
+/// - Empty canvas (or all rows trimmed) encodes canonically to the single byte `0x00`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OneByteRle {
     pub header_offset: u8,
     pub header_width: u8,
     pub bytes: Vec<u8>,
-}
-
-pub trait Rle {
-    fn push();
-
 }
 
 impl OneByteRle {
@@ -31,16 +49,14 @@ impl OneByteRle {
         }
     }
 
-    /// Consumes a vec of bytes to create the encoder decoder object
-    /// returns None if bytes are empty
+    /// Consumes a vec of bytes to create the encoder/decoder object.
+    /// Returns `None` if `bytes` is empty.
     pub fn new_with_bytes(bytes: Vec<u8>) -> Option<Self> {
-        if bytes.len() == 0 {
+        if bytes.is_empty() {
             return None;
         }
 
-        let header_byte = bytes[0];
-
-        let (header_offset, header_width) = Self::get_header_from_byte(header_byte);
+        let (_, header_offset, header_width) = Self::decode_header_v3(bytes[0]);
 
         Some(Self {
             header_offset,
@@ -49,331 +65,338 @@ impl OneByteRle {
         })
     }
 
-    pub fn get_header_from_byte(header_byte: u8) -> (u8,u8) {
-        // get header from Most Significant 5 bits
-        let header_offset = header_byte.clone() >> 5;
-        // get width from Least Significant 3 bits
-        let header_width = header_byte & WIDTH_MASK;
-
-        info!("Got header {header_byte} off: {header_offset} width: {header_width} w mask: {WIDTH_MASK}");
-
-        (header_offset,header_width)
-    }
-
-    pub fn get_header(&self) -> Option<(u8,u8)> {
-        if self.bytes.len() == 0 {
-            return None;
+    /// Decodes a `Mirror-RLE` v3 bijective header byte into `(is_symmetric, left_offset, encoded_width)`.
+    ///
+    /// Covers all 256 byte values cleanly with zero collisions:
+    /// - `hi + lo <= 15` (136 values): asymmetric (`left_offset = hi`, `encoded_width = lo`).
+    /// - `hi + lo >= 16` (120 values): symmetric (`left_offset = 15 - hi`, `encoded_width = 16 - lo`).
+    pub fn decode_header_v3(header_byte: u8) -> (bool, u8, u8) {
+        let hi = header_byte >> HEADER_WIDTH_BITS;
+        let lo = header_byte & WIDTH_MASK;
+        if hi + lo <= 15 {
+            (false, hi, lo)
+        } else {
+            (true, 15 - hi, 16 - lo)
         }
-        let header_byte = self.bytes[0];
-
-        info!("GETTING HEADER BYTE {header_byte:#0b}");
-
-        Some(Self::get_header_from_byte(header_byte))
     }
 
-    /// return ownership of inner bytes and consume self
+    /// Encodes `(is_symmetric, left_offset, encoded_width)` into a `Mirror-RLE` v3 bijective header byte.
+    ///
+    /// Requires `left_offset + encoded_width <= 15`, and `encoded_width >= 1` when `sym` is `true`.
+    pub fn encode_header_v3(sym: bool, left: u8, enc_w: u8) -> u8 {
+        assert!(left < OFFSET_LIMIT, "left_offset out of range: {left}");
+        assert!(enc_w < WIDTH_LIMIT, "encoded_width out of range: {enc_w}");
+        assert!(
+            left + enc_w <= 15,
+            "bounding box exceeds 16px width: left={left}, enc_w={enc_w}"
+        );
+        if !sym {
+            (left << HEADER_WIDTH_BITS) | (enc_w & WIDTH_MASK)
+        } else {
+            assert!(enc_w >= 1, "symmetric header requires width >= 2 (enc_w >= 1)");
+            let hi = 15 - left;
+            let lo = 16 - enc_w;
+            (hi << HEADER_WIDTH_BITS) | (lo & WIDTH_MASK)
+        }
+    }
+
+    /// Parses a header byte into `(left_offset, encoded_width)` using v3 bijective decoding.
+    /// Real pixel width is `encoded_width + 1`.
+    pub fn get_header_from_byte(header_byte: u8) -> (u8, u8) {
+        let (_, header_offset, header_width) = Self::decode_header_v3(header_byte);
+        (header_offset, header_width)
+    }
+
+    /// Returns `true` if the encoded payload uses horizontal mirror symmetry.
+    pub fn is_symmetric(&self) -> bool {
+        self.bytes
+            .first()
+            .map(|&b| Self::decode_header_v3(b).0)
+            .unwrap_or(false)
+    }
+
+    /// Returns `(left_offset, encoded_width)` from the first byte, or `None` if empty.
+    pub fn get_header(&self) -> Option<(u8, u8)> {
+        self.bytes.first().map(|&b| Self::get_header_from_byte(b))
+    }
+
+    /// Actual bounding-box width in pixels (`encoded_width + 1`).
+    pub fn real_width(&self) -> usize {
+        self.header_width as usize + 1
+    }
+
+    /// Total encoded size in bytes (including the 1-byte header).
+    pub fn byte_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Encodes the raw bytes as a lowercase hex string.
+    pub fn to_hex(&self) -> String {
+        hex::encode(&self.bytes)
+    }
+
+    /// Decodes a hex string (ignoring surrounding whitespace) into a `OneByteRle`.
+    pub fn from_hex(hex_str: &str) -> Result<Self, String> {
+        let raw = hex::decode(hex_str.trim()).map_err(|e| format!("invalid hex: {e}"))?;
+        Self::new_with_bytes(raw).ok_or_else(|| "RLE payload is empty".to_string())
+    }
+
+    /// Returns ownership of inner bytes and consumes `self`.
     pub fn bytes(self) -> Vec<u8> {
         self.bytes
     }
 
-    /// first byte of the encoding. Sets row width and left offset
-    /// does not encode full canvas width. Decoder will make assumptions about width
-    /// For my purposes, the assumed width is 32
+    /// Parses and returns all run bytes following the header.
+    pub fn runs(&self) -> Vec<RunByte> {
+        if self.bytes.len() <= 1 {
+            return vec![];
+        }
+        self.bytes[1..]
+            .iter()
+            .filter_map(|&b| RunByte::from_byte(b))
+            .collect()
+    }
+
+    /// Writes the first (header) byte encoding an asymmetric `left_offset` (0..=15) and `encode_width` (0..=15).
+    ///
+    /// Backward-compatible with v2. Use [`Self::push_header_v3`] to set the horizontal symmetry flag.
     pub fn push_header(&mut self, offset: u8, encode_width: u8) {
-        // assert that the header is the first byte being entered
-        debug_assert_eq!(self.bytes.len(), 0);
+        self.push_header_v3(false, offset, encode_width);
+    }
+
+    /// Writes the first (header) byte using the `Mirror-RLE` v3 bijective encoding.
+    pub fn push_header_v3(&mut self, sym: bool, offset: u8, encode_width: u8) {
+        debug_assert!(self.bytes.is_empty());
+        let header_byte = Self::encode_header_v3(sym, offset, encode_width);
         self.header_offset = offset;
         self.header_width = encode_width;
-        // create header byte
-        let header_byte: u8 = (offset as u8) << 5 | (encode_width & WIDTH_MASK);
-        // push the header to the first byte of our array
         self.bytes.push(header_byte);
     }
 
-    /// Push one run byte to our bytes
+    /// Pushes one run byte after the header.
     pub fn push_pixel_run(&mut self, pixel_run: &RunByte) {
-        // assert that the header is the first byte being entered
-        // by now there should be more than one byte
-        debug_assert!(self.bytes.len() > 0);
+        debug_assert!(!self.bytes.is_empty());
         self.bytes.push(pixel_run.get());
     }
 
-    /// process all of the pixels from a vec of RunBytes
-    pub fn append_pixel_runs(&mut self, new_pixel_bytes: &Vec<RunByte>) {
+    /// Appends all pixel runs from a slice.
+    pub fn append_pixel_runs(&mut self, new_pixel_bytes: &[RunByte]) {
         for pixel in new_pixel_bytes {
-            self.push_pixel_run(pixel)
+            self.push_pixel_run(pixel);
         }
     }
 }
 
-/// From implemented for reference so that we don't needlessly clone every pixel before encoding
-impl<const N: usize, const W: usize> From<&IndexedImage<N,W>> for OneByteRle {
-    fn from(value: &IndexedImage<N,W>) -> Self {
-        indexed_to_rle::<N,W>(value)
+/// Implemented for reference so we don't clone every pixel before encoding.
+impl<const N: usize, const W: usize> From<&IndexedImage<N, W>> for OneByteRle {
+    fn from(value: &IndexedImage<N, W>) -> Self {
+        indexed_to_rle::<N, W>(value)
     }
 }
 
-/// Creates an indexed image buffer from self RLE Bytes
-impl<const N: usize, const W: usize> Into<IndexedImage<N,W>> for OneByteRle {
-    fn into(self) -> IndexedImage<N,W> {
-        rle_to_indexed::<N,W>(&self, 0)
+/// Creates an `IndexedImage` buffer from `OneByteRle` bytes (with `vertical_trim = 0`).
+impl<const N: usize, const W: usize> From<OneByteRle> for IndexedImage<N, W> {
+    fn from(val: OneByteRle) -> Self {
+        rle_to_indexed::<N, W>(&val, 0)
     }
 }
 
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunByte {
-    color: ColorIndex,// first 3 bits from MSB
-    run_length: u8, // last 5 bits closest to LSB
+    pub color: ColorIndex, // top 3 bits
+    pub run_length: u8,    // bottom 5 bits store (run_length - 1), valid range 1..=32
 }
 
 impl RunByte {
     pub fn new(color: ColorIndex, run_length: u8) -> Self {
-        debug_assert!((color as u8) < (0x1 << 3));
-        debug_assert!(run_length < 0x1 << 5);
-        Self {
-            color,
-            run_length,
-        }
+        assert!((color as u8) < (1 << 3), "color index out of 3-bit range");
+        assert!(
+            (1..=RUN_LENGTH_LIMIT).contains(&run_length),
+            "run_length out of range 1..={RUN_LENGTH_LIMIT}: {run_length}"
+        );
+        Self { color, run_length }
     }
+
     pub fn get(&self) -> u8 {
-        // return color bits as first 3
-        // and RLE as last 5 mased with the lower 5 bits
-        (self.color as u8) << 5 | (self.run_length-1 & 0x1F)
+        ((self.color as u8) << 5) | ((self.run_length - 1) & RUN_LENGTH_MASK)
     }
 
     pub fn from_byte(byte: u8) -> Option<Self> {
-        if let Some(color) = ColorIndex::from_integer(byte.clone() >> 5) {
-            Some(Self {
-                color,
-                run_length: (byte.clone() & RUN_LENGTH_MASK) + 1,
-            })
-        } else {
-            None
-        }
+        ColorIndex::from_integer(byte >> 5).map(|color| Self {
+            color,
+            run_length: (byte & RUN_LENGTH_MASK) + 1,
+        })
     }
 }
 
-/// Receives an array of RLE encoded bytes and outputs them into the IndexedImage format.
-/// Steps:
-/// From y = trim and x = offset, output pixels from left to right
-/// wrapping to the next line after outputing the pixel when x = offset + width
-pub fn rle_to_indexed<const PIXELS: usize, const WIDTH: usize>(rle: &OneByteRle, trim: u8) -> IndexedImage<PIXELS, WIDTH> {
+/// Decodes `OneByteRle` into a fresh `IndexedImage` starting at row `trim`.
+pub fn rle_to_indexed<const PIXELS: usize, const WIDTH: usize>(
+    rle: &OneByteRle,
+    trim: u8,
+) -> IndexedImage<PIXELS, WIDTH> {
     let mut out = IndexedImage::new();
+    out.vertical_trim = trim;
     rle_on_indexed(&mut out, rle, trim, true);
     out
 }
 
-/// takes in RLE Bytes and a reference to an indexed image,
-/// then writes on top of that image with the decoded RLE Pixels
-pub fn rle_on_indexed<'a, const PIXELS: usize, const WIDTH: usize>(image_out: &'a mut IndexedImage<PIXELS, WIDTH>, rle: &'a OneByteRle, trim: u8, overwrite: bool) {
-    match rle.get_header() {
-        Some((header_offset, header_width)) => {
+/// Decodes `OneByteRle` (`Mirror-RLE` v3, backward-compatible with v2) onto an existing
+/// `IndexedImage` starting at `(left_offset, trim)`.
+///
+/// If `overwrite` is `true`, `ColorIndex::Empty` pixels clear the destination cell;
+/// otherwise transparent runs leave existing pixels untouched (layer compositing).
+pub fn rle_on_indexed<const PIXELS: usize, const WIDTH: usize>(
+    image_out: &mut IndexedImage<PIXELS, WIDTH>,
+    rle: &OneByteRle,
+    trim: u8,
+    overwrite: bool,
+) {
+    let Some(&header_byte) = rle.bytes.first() else {
+        return;
+    };
 
-            info!("decoding with header offset {header_offset} width {header_width}");
+    let (is_sym, header_offset, header_width) = OneByteRle::decode_header_v3(header_byte);
+    let height = PIXELS / WIDTH;
+    let real_width = header_width as usize + 1;
+    let decode_width = if is_sym {
+        real_width.div_ceil(2)
+    } else {
+        real_width
+    };
+    let left_offset = header_offset as usize;
+    let mut dx: usize = 0;
+    let mut y = trim as usize;
 
-            let mut encoded_bytes_iter = rle.bytes.iter();
-            // skip header
-            encoded_bytes_iter.next();
+    for b in rle.bytes.iter().skip(1) {
+        let Some(run) = RunByte::from_byte(*b) else {
+            break;
+        };
 
-            let mut x = header_offset as usize;
-            let mut y = trim as usize;
-
-            let mut pixel_out_count: usize = 0;
-
-            for b in encoded_bytes_iter.map(|b| RunByte::from_byte(*b)) {
-                // stop decoding if we hit an invalid byte
-                let b = if let Some(inner_b) = b {
-                    inner_b
-                } else {
-                    warn!("ENCOUNTERED INVALID BYTE WHILE DECODING RLE");
-                    break;
-                };
-
-                info!("performing run of {}px color {:?}", b.run_length,b.color);
-
-                for _ in 0..b.run_length {
-                    // check for safety that the pixel is in range of our array
-                    let index = 
-                        WIDTH
-                        * y as usize
-                        + x as usize;
-                    // stop decoding if we hit the end of our pixel array
-                    if index >= PIXELS-1 {
-                        break;
+        for _ in 0..run.run_length {
+            if y >= height {
+                return;
+            }
+            if overwrite || run.color != ColorIndex::Empty {
+                let lx = left_offset + dx;
+                if lx < WIDTH {
+                    let index = WIDTH * y + lx;
+                    if index < PIXELS {
+                        image_out[(lx, y)] = run.color;
                     }
-                    // output color to pixel coordinate
-                    if overwrite || b.color != ColorIndex::Empty {
-                        image_out[(x,y)] = b.color;
-                    }
-                    // now advance our x and y for the next pixel
-                    pixel_out_count+=1;
-
-                    let real_width = header_width as usize + 1;
-
-                    x = header_offset as usize + (pixel_out_count % real_width);
-                    // advance y when we reach width
-                    if pixel_out_count % real_width == 0 {
-                        y+=1;
+                }
+                if is_sym {
+                    let rx = left_offset + (real_width - 1 - dx);
+                    if rx < WIDTH && rx != lx {
+                        let index = WIDTH * y + rx;
+                        if index < PIXELS {
+                            image_out[(rx, y)] = run.color;
+                        }
                     }
                 }
             }
-        },
-        _=> {
-            // invalid header, or empty bytes. Return an empty image
-            warn!("ENCOUNTERED INVALID RLE HEADER");
+
+            dx += 1;
+            if dx == decode_width {
+                dx = 0;
+                y += 1;
+            }
         }
     }
 }
 
-/// take in an array of indexed colors that make up an image
+/// Encodes an `IndexedImage` into `OneByteRle` (`Mirror-RLE` v3, bijective 1-byte header).
+///
+/// Requires `WIDTH <= 16` so `left_offset` and `encoded_width` fit in the 1-byte bijection.
 /// Steps:
-/// calculate left offset = x of most left pixel
-/// calculate width = (x of most right pixel + 1) - offset
-/// (except we don't add the 1 so we can treat 0 as 1 on decode)
-/// Then for each byte count repeats, wrapping at width
-/// finally, prune trailing Empty/null pixels
-pub fn indexed_to_rle<const PIXELS: usize, const WIDTH: usize>(image: &IndexedImage<PIXELS, WIDTH>) -> OneByteRle {
-    // these start as oposite from eachother,
-    // then get walked to the right value in the for loop
-    let mut min_x = WIDTH as u8-1;
-    let mut max_x = 0;
+/// 1. Find the tight horizontal bounding box `[min_x..=max_x]` over non-empty pixels at `y >= vertical_trim`.
+/// 2. Check horizontal mirror symmetry inside `[min_x..=max_x]` (for `real_width >= 2`).
+/// 3. Emit runs in row-major order over `decode_width` (`ceil(real_width / 2)` if symmetric, else `real_width`).
+/// 4. Strip trailing `ColorIndex::Empty` runs.
+/// 5. Prepend the 1-byte bijective header via [`OneByteRle::push_header_v3`].
+pub fn indexed_to_rle<const PIXELS: usize, const WIDTH: usize>(
+    image: &IndexedImage<PIXELS, WIDTH>,
+) -> OneByteRle {
+    assert!(
+        WIDTH <= WIDTH_LIMIT as usize,
+        "Mirror-RLE v3 supports max width {WIDTH_LIMIT}, got {WIDTH}"
+    );
 
-    // minimum y to start reading from.
-    // values above this are discarded and the image is treated as if it starts from that line
+    let height = PIXELS / WIDTH;
+    let mut min_x = WIDTH as u8 - 1;
+    let mut max_x = 0u8;
     let min_y = image.vertical_trim;
 
-    for (x,y,p) in image.enumerate_pixels() {
-        // skip the vertical trimmed values
-        if y < min_y { continue; }
-        // replace min with current lowest x
-        match *p {
-            ColorIndex::Empty => {},
-            _ => {
-                if x < min_x {
-                    min_x = x;
-                }
-                // replace max with current largest x
-                if x > max_x {
-                    max_x = x;
-                }
-            }
-        }
-    }
-
-    // if canvas was empty we set min and max to 0
-    if min_x > max_x {
-        min_x = 0;
-        max_x = 0;
-    }
-
-    // now we know our offset value as min_x. Cap it at max 3 bits
-    let offset = u8::min(min_x, OFFSET_LIMIT-1);
-    // assert that offset value is within 3 bits (max value of 7)
-    debug_assert!(offset < 0x1 << 3);
-    // and encoded width
-    info!("Offset: {offset} max_x: {max_x}");
-    let encode_width = max_x - offset;
-    // assert that encoded width value is within 5 bits
-    // (max value of 31, but we treat zero as 1, so max represented is 32)
-    debug_assert!(encode_width < 0x1 << 5);
-
-    info!("actual width: {} encoded_width: {}",encode_width + 1,encode_width);
-
-    // run lengths acumulator
-    let mut runs = vec![];
-    // the pixel type of the previous cell
-    // let mut last_pixel = None;
-    for (x,y,p) in image.enumerate_pixels() {
-
-        // skip pixels before the start of offset
-        if x < offset { continue; }
-        // skip pixels after encode_width + offset
-        if x > encode_width + offset { continue; }
-
-        // skip the vertical trimmed values
-        if y < min_y { continue; }
-
-        // for first pixel, simply input it into the acu
-        if runs.len() == 0 {
-            let rb = RunByte::new(
-                *p,
-                1,
-            );
-            // info!("First run byte: {rb:?}");
-            runs.push(rb);
+    for (x, y, p) in image.enumerate_pixels() {
+        if y < min_y {
             continue;
         }
-
-        // now the rest of the pixels
-
-        // compare last pixel with current one
-        // then either push a new run or increment the last
-        match runs.last_mut() {
-            Some(last_p) => {
-                if last_p.color == *p && last_p.run_length < RUN_LENGTH_LIMIT {
-                    // same as last byte
-                    // increase the run
-                    last_p.run_length+=1;
-                } else {
-                    // new pixel, push a new run
-                    runs.push(RunByte::new(
-                        *p,
-                        1,
-                    ));
-                }
-            },
-            // should never be None since we always push a first pixel
-            None => unreachable!(),
-        }
-
-        // calculate flat index
-        // this won't be needed if I change how my iterator impl to be a flat 1D array
-        // let index = 
-        //     WIDTH
-        //     * y as usize
-        //     + x as usize;
-        
-        
-        // if index >= PIXELS-1 {
-
-        // }
-    }
-
-    // trunicate trailing null bytes when we reach the last pixel
-    // loops until it runs out of colors to check or it hits a non empty color
-    loop {
-        match runs.last() {
-            Some(RunByte {
-                color,
-                ..
-            }) => {
-                if *color == ColorIndex::Empty {
-                    runs.pop();
-                } else {
-                    // last run is not an empty,
-                    // so stop trunicating 
-                    break;
-                }
-            },
-            None => {
-                // stop trunicating if we run out of items
-                break;
+        if *p != ColorIndex::Empty {
+            if x < min_x {
+                min_x = x;
+            }
+            if x > max_x {
+                max_x = x;
             }
         }
     }
 
-    // convert to final bytes
+    // Empty canvas (or only trimmed rows) -> canonical 1-byte header `0x00`.
+    if min_x > max_x {
+        let mut out = OneByteRle::new();
+        out.push_header_v3(false, 0, 0);
+        return out;
+    }
 
-    let mut out_bytes = OneByteRle::new();
+    let offset = min_x;
+    let encode_width = max_x - offset;
+    let real_width = encode_width as usize + 1;
+    debug_assert!(offset < OFFSET_LIMIT);
+    debug_assert!(encode_width < WIDTH_LIMIT);
+    debug_assert!(offset + encode_width <= 15);
 
-    // push header byte (width and offset)
-    out_bytes.push_header(offset, encode_width);
+    // Check horizontal mirror symmetry across the tight bounding box for y >= vertical_trim.
+    let mut is_sym = encode_width >= 1;
+    if is_sym {
+        'sym_check: for y in (min_y as usize)..height {
+            for dx in 0..(real_width / 2) {
+                let lx = offset as usize + dx;
+                let rx = max_x as usize - dx;
+                if image[(lx, y)] != image[(rx, y)] {
+                    is_sym = false;
+                    break 'sym_check;
+                }
+            }
+        }
+    }
 
-    // push all the run lengths and convert them to bytes
-    out_bytes.append_pixel_runs(&runs);
+    let decode_width = if is_sym {
+        real_width.div_ceil(2)
+    } else {
+        real_width
+    };
 
-    out_bytes
+    let mut runs: Vec<RunByte> = Vec::new();
+    for y in (min_y as usize)..height {
+        for dx in 0..decode_width {
+            let p = image[(offset as usize + dx, y)];
+            match runs.last_mut() {
+                Some(last) if last.color == p && last.run_length < RUN_LENGTH_LIMIT => {
+                    last.run_length += 1;
+                }
+                _ => {
+                    runs.push(RunByte::new(p, 1));
+                }
+            }
+        }
+    }
+
+    // Strip trailing empty runs (inferred as transparent on decode).
+    while matches!(runs.last(), Some(r) if r.color == ColorIndex::Empty) {
+        runs.pop();
+    }
+
+    let mut out = OneByteRle::new();
+    out.push_header_v3(is_sym, offset, encode_width);
+    out.append_pixel_runs(&runs);
+    out
 }
-
-// impl From<image>
-

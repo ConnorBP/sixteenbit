@@ -72,9 +72,8 @@ pub fn update_rle_input(
 ) {
     if new_rle.is_changed() {
         if let Some(hex_str) = &new_rle.0 {
-            match hex::decode(hex_str.trim_matches(' '))
-            .map(OneByteRle::new_with_bytes) {
-                Ok(Some(decoder)) => {
+            match OneByteRle::from_hex(hex_str) {
+                Ok(decoder) => {
                     // apply the RLE bytes to our indexed canvas
                     rle_on_indexed(
                         &mut canvas_indexed_pixels.pixels,
@@ -85,10 +84,6 @@ pub fn update_rle_input(
                 },
                 Err(e) => {
                     error!("RLE Decode Error: {e}");
-                }
-                _=> {
-                    // decode failed
-                    warn!("RLE Decode Failed.");
                 }
             }
         }

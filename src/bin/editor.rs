@@ -102,10 +102,41 @@ impl<const N: usize, const W: usize> PixelData<N,W> {
 #[derive(Resource, Default)]
 pub struct PalettesData(PaletteCollection<u8>);
 
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+pub enum BackdropStyle {
+    #[default]
+    None,
+    Gradient,
+    Spotlight,
+    DungeonBricks,
+    Horizon,
+}
+
+impl BackdropStyle {
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::Gradient,
+        Self::Spotlight,
+        Self::DungeonBricks,
+        Self::Horizon,
+    ];
+
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::None => "None (Transparent)",
+            Self::Gradient => "Gradient",
+            Self::Spotlight => "Spotlight",
+            Self::DungeonBricks => "Dungeon Bricks",
+            Self::Horizon => "Horizon",
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct EditorSettings {
     pub selected_color: ColorIndex,
     pub selected_palette: u8,
+    pub backdrop: BackdropStyle,
 }
 
 impl<const N: usize, const W: usize> Index<(usize, usize)> for PixelData<N,W> {
@@ -146,6 +177,7 @@ fn main() {
     .insert_resource(EditorSettings {
         selected_color: ColorIndex::Dark,
         selected_palette: 0,
+        backdrop: BackdropStyle::None,
     })
     .insert_resource(CursorType::Pencil(ColorIndex::Dark))
     .insert_resource(PixelData {
@@ -211,6 +243,14 @@ fn input_system(
         _ => {},
     }
 
+    if buttons.just_pressed(MouseButton::Left) {
+        if let Some((x, y)) = world_to_grid(cursor.0) {
+            if let CursorType::FillBucket(p) = cursor_type.as_ref() {
+                pixels.pixels.flood_fill(x, y, *p);
+            }
+        }
+    }
+
     if buttons.pressed(MouseButton::Left) {
         match world_to_grid(cursor.0) {
             Some((x,y)) => {
@@ -222,10 +262,6 @@ fn input_system(
                     },
                     CursorType::Eraser => {
                         pixels[(x,y)] = ColorIndex::Empty;
-                    },
-                    CursorType::FillBucket(p) => {
-                        // TODO impl fill algo
-                        pixels[(x,y)] = *p;
                     },
                     _ => {},
                 }
@@ -261,6 +297,7 @@ fn ui_controls_system(
     rle_encoded_string: Res<RLEncodedString>,
     mut rle_encoded_string_submit: ResMut<RLEncodedStringSubmission>,
     rle_encoded_bytes: Res<RLEncodedBytes>,
+    pixels: Res<PixelData<TOTAL_PIXELS, EDITOR_SIZE>>,
     palette: Res<PalettesData>,
     mut input_rle_string: Local<String>,
 ) {
@@ -269,7 +306,57 @@ fn ui_controls_system(
     occupied_screen_space.left = egui::SidePanel::left("left_panel")
         .resizable(true)
         .show(ctx, |ui| {
-            ui.label("Settings panel");
+            ui.heading("Palette");
+            let cur_idx = editor_settings.selected_palette as usize;
+            let cur_pal = &palette.0[editor_settings.selected_palette];
+            egui::ComboBox::from_id_source("palette_selector")
+                .selected_text(format!("P{cur_idx}: {}", cur_pal.name))
+                .show_ui(ui, |ui| {
+                    for i in 0..PaletteCollection::<u8>::COUNT as u8 {
+                        let p = &palette.0[i];
+                        ui.selectable_value(
+                            &mut editor_settings.selected_palette,
+                            i,
+                            format!("P{i}: {}", p.name),
+                        );
+                    }
+                });
+
+            // Live 7-color + BG1/BG2 swatch strip
+            let pal = &palette.0[editor_settings.selected_palette];
+            ui.horizontal_wrapped(|ui| {
+                for ci in [
+                    ColorIndex::Dark,
+                    ColorIndex::Bright,
+                    ColorIndex::Skin,
+                    ColorIndex::ShirtAccent1,
+                    ColorIndex::PantsAccent2,
+                    ColorIndex::EyesAccent3,
+                    ColorIndex::Accent4,
+                ] {
+                    let c = pal[ci];
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(c.0[0], c.0[1], c.0[2]));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("BG:");
+                for c in [pal.bg1, pal.bg2] {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 14.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(c.0[0], c.0[1], c.0[2]));
+                }
+            });
+
+            ui.separator();
+            ui.heading("Backdrop");
+            egui::ComboBox::from_id_source("backdrop_selector")
+                .selected_text(editor_settings.backdrop.label())
+                .show_ui(ui, |ui| {
+                    for style in BackdropStyle::ALL {
+                        ui.selectable_value(&mut editor_settings.backdrop, style, style.label());
+                    }
+                });
+
             ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
         })
         .response
@@ -394,14 +481,25 @@ fn ui_controls_system(
                         )).labelled_by(vt).changed() {
                             rle_encoder_settings.set_changed();
                         }
-                        if rle_encoded_bytes.0.bytes.len() > 0 {
-                            let header_bits = format!(
-                                "Header bits: {:#b} encoded_width: {} left_offset: {}",
-                                rle_encoded_bytes.0.bytes[0],
-                                rle_encoded_bytes.0.header_width,
-                                rle_encoded_bytes.0.header_offset
-                            );
-                            ui.label(header_bits);
+                        if !rle_encoded_bytes.0.bytes.is_empty() {
+                            let is_sym = rle_encoded_bytes.0.is_symmetric();
+                            let badge = if is_sym { "[SYM]" } else { "[ASYM]" };
+                            let badge_color = if is_sym {
+                                egui::Color32::from_rgb(80, 210, 140)
+                            } else {
+                                egui::Color32::from_rgb(230, 180, 80)
+                            };
+                            ui.horizontal(|ui| {
+                                ui.colored_label(badge_color, format!("Mirror-RLE v3 {badge}"));
+                                ui.label(format!(
+                                    "off={}  w={}  {}B  hdr=0x{:02x} ({:#010b})",
+                                    rle_encoded_bytes.0.header_offset,
+                                    rle_encoded_bytes.0.real_width(),
+                                    rle_encoded_bytes.0.byte_len(),
+                                    rle_encoded_bytes.0.bytes[0],
+                                    rle_encoded_bytes.0.bytes[0],
+                                ));
+                            });
                         }
                     });
                     // Second Col
@@ -424,9 +522,25 @@ fn ui_controls_system(
 
             ui.horizontal(|ui| {
                 ui.label(format!("Hex Encoded ({} Bytes): ", rle_encoded_bytes.0.bytes.len()));
-                if ui.button("📋").on_hover_text("Click to copy").clicked() {
+                if ui.button("📋").on_hover_text("Copy Mirror-RLE v3 hex").clicked() {
                     ui.output_mut(|out| {
-                        out.copied_text = rle_encoded_string.0.clone()
+                        out.copied_text = rle_encoded_string.0.clone();
+                    });
+                }
+                if ui.button("Export [asset]").on_hover_text("Copy formatted [asset] fixture block").clicked() {
+                    let is_sym = rle_encoded_bytes.0.is_symmetric();
+                    let trim = rle_encoder_settings.vertical_trim;
+                    let mut block = format!(
+                        "[asset]\nname: custom_asset\nlayer: custom\ntrim: {trim}\nsymmetric: {is_sym}\nnotes: Mirror-RLE v3 ({}B): {}\n",
+                        rle_encoded_bytes.0.byte_len(),
+                        rle_encoded_string.0
+                    );
+                    for row in pixels.pixels.to_ascii() {
+                        block.push_str(&row);
+                        block.push('\n');
+                    }
+                    ui.output_mut(|out| {
+                        out.copied_text = block;
                     });
                 }
                 ui.add(TextEdit::singleline(&mut rle_encoded_string.0.as_str()).desired_width(f32::INFINITY))
@@ -530,12 +644,13 @@ fn cursor_system(
     // query to get camera transform
     q_camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
 ) {
-    // get the camera info and transform
-    // assuming there is exactly one main camera entity, so Query::single() is OK
-    let (camera, camera_transform) = q_camera.single();
+    let Ok((camera, camera_transform)) = q_camera.get_single() else {
+        return;
+    };
 
-    // There is only one primary window, so we can similarly get it from the query:
-    let window = q_window.single();
+    let Ok(window) = q_window.get_single() else {
+        return;
+    };
 
     let viewport_offset = if let Some(viewport) = &camera.viewport {
         let pos = viewport.physical_position;
@@ -560,31 +675,36 @@ fn update_camera_transform_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut camera_query: Query<&mut Camera, With<MainCamera>>,
 ) {
-    let mut camera = match camera_query.get_single_mut() {
-        Ok(camera) => camera,
-        _ => unreachable!(),
+    let Ok(mut camera) = camera_query.get_single_mut() else {
+        return;
     };
 
-    let window = windows.single();
+    let Ok(window) = windows.get_single() else {
+        return;
+    };
 
     // return if window is not ready yet
-    if window.width() <= 0. || window.height() <= 0. {return;}
+    if window.width() <= 0. || window.height() <= 0. {
+        return;
+    }
 
-    let left_taken = occupied_screen_space.left;// window.width();
-    let right_taken = occupied_screen_space.right;// / window.width();
-    let top_taken = occupied_screen_space.top;// / window.height();
-    let bottom_taken = occupied_screen_space.bottom;// / window.height();
+    let left_taken = occupied_screen_space.left;
+    let right_taken = occupied_screen_space.right;
+    let top_taken = occupied_screen_space.top;
+    let bottom_taken = occupied_screen_space.bottom;
 
-    let view_size =  UVec2::new(
-        (window.width() - (left_taken + right_taken)) as u32,
-        (window.height() - (top_taken + bottom_taken)) as u32
-    );
+    let avail_w = (window.width() - (left_taken + right_taken)).max(0.0);
+    let avail_h = (window.height() - (top_taken + bottom_taken)).max(0.0);
+
+    let view_size = UVec2::new(avail_w as u32, avail_h as u32);
 
     // don't set viewport to 0
-    if view_size.x == 0 || view_size.y == 0 {return;}
+    if view_size.x == 0 || view_size.y == 0 {
+        return;
+    }
 
     camera.viewport = Some(Viewport {
-        physical_position: UVec2::new(left_taken as u32,top_taken as u32),
+        physical_position: UVec2::new(left_taken.max(0.0) as u32, top_taken.max(0.0) as u32),
         physical_size: view_size,
         ..default()
     });

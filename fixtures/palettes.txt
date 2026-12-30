@@ -1,0 +1,228 @@
+# Sixteenbit 16x16 Fantasy Palettes (16 cohesive retro palettes, indices 1..=7 + harmonized BG1/BG2 backdrop pairs)
+# Index 0 (.) is always transparent (Empty).
+# Color slots: #=1(Dark) W=2(Bright) S=3(Skin) C=4(ShirtAccent1) P=5(PantsAccent2) E=6(EyesAccent3) A=7(Accent4)
+# Backdrop slots: BG1=primary/top/outer, BG2=secondary/bottom/glow/ground (strictly distinct from foreground slots)
+
+[palette]
+id: 0
+name: Classic Hero
+notes: Warm plum-slate outline, parchment ivory, natural peach skin, crimson tunic, twilight blue pants, emerald glow, antique gold
+#: #1D1626
+W: #FAF3E0
+S: #F2C29B
+C: #D94B43
+P: #36558F
+E: #39D9A9
+A: #F0B440
+BG1: #2C3E58
+BG2: #5E435A
+
+[palette]
+id: 1
+name: Dungeon Slate
+notes: Muted iron/stone, deep cobalt armor, cyan magic glow, warm brass trim
+#: #141824
+W: #E2ECF5
+S: #B8A9A3
+C: #4B6488
+P: #2E3A52
+E: #3CE6F5
+A: #D49E48
+BG1: #262A38
+BG2: #4A3832
+
+[palette]
+id: 2
+name: Forest Ranger
+notes: Espresso outline, leaf green tunic, olive pants, amber eyes, warm wood gold
+#: #1E1A14
+W: #F5F2E6
+S: #DFB392
+C: #4C8C4A
+P: #355336
+E: #F2C94C
+A: #A66E38
+BG1: #293D38
+BG2: #5A4A36
+
+[palette]
+id: 3
+name: Royal Crimson
+notes: Charcoal outline, crimson tunic, royal plum robe/pants, magenta gem, bright gold
+#: #1C1018
+W: #FFF5F7
+S: #E6B8A2
+C: #C92A42
+P: #4A235A
+E: #FF6EC7
+A: #F4C430
+BG1: #2E1F38
+BG2: #6B3242
+
+[palette]
+id: 4
+name: Cyber Vapor
+notes: Deep indigo outline, hot magenta cloth, violet pants, neon cyan glow, mint accent
+#: #120B29
+W: #F0FAFF
+S: #D2B7E5
+C: #FF2A85
+P: #3B1D6E
+E: #00F5FF
+A: #5BFFB0
+BG1: #1E1740
+BG2: #164C6E
+
+[palette]
+id: 5
+name: Game Boy
+notes: Classic DMG green ramp with 7 distinct luminance steps + desaturated cool pine-slate backdrop
+#: #0F380F
+W: #E8F8D8
+S: #A8C956
+C: #3E753E
+P: #214F24
+E: #7CB838
+A: #C8E878
+BG1: #22352C
+BG2: #435A46
+
+[palette]
+id: 6
+name: Undead Bone
+notes: Plum outline, bone white, ash skin, tattered slate, toxic lime glow, tarnished bronze
+#: #1A1021
+W: #EFECE1
+S: #C8C4B4
+C: #4E5669
+P: #2B2D3E
+E: #9EFF3B
+A: #9C7A4C
+BG1: #282336
+BG2: #3A4744
+
+[palette]
+id: 7
+name: Solar Gold
+notes: Deep espresso outline, sunlit ivory, amber gold, sky cerulean, bright azure glow
+#: #291A10
+W: #FFFDF0
+S: #E8C19A
+C: #F2A922
+P: #2B7BBB
+E: #5CE1FF
+A: #C85A17
+BG1: #365278
+BG2: #7A5438
+
+[palette]
+id: 8
+name: Arctic Frost
+notes: Deep polar navy outline, crisp glacier ivory, frosty slate skin, fjord teal, bright cyan glow
+#: #111C2E
+W: #EDF7FC
+S: #C8DBE6
+C: #3E8BB0
+P: #234768
+E: #5FF5E8
+A: #89B4E8
+BG1: #1D2F45
+BG2: #3A5A70
+
+[palette]
+id: 9
+name: Ember Forge
+notes: Warm charcoal outline, bright ash ivory, magma crimson, forged steel, blazing amber glow
+#: #1D1514
+W: #F5ECE2
+S: #C9A798
+C: #C94824
+P: #424652
+E: #FFA726
+A: #E8C170
+BG1: #2B2022
+BG2: #5E3024
+
+[palette]
+id: 10
+name: Pastel Fairy
+notes: Soft plum outline, warm cream, blush rose, twilight lavender, mint sparkle, butter gold
+#: #2E1E36
+W: #FFF7F2
+S: #F7D1C6
+C: #F28FB1
+P: #7B6FA8
+E: #6CE5C8
+A: #F9DC7E
+BG1: #382A4D
+BG2: #63466E
+
+[palette]
+id: 11
+name: Desert Nomad
+notes: Mahogany outline, sunlit parchment, warm sand skin, terracotta tunic, oasis turquoise glow
+#: #2C1914
+W: #FAF0DA
+S: #DFB084
+C: #C9683A
+P: #6B4B3B
+E: #2EC4B6
+A: #E9C46A
+BG1: #3E2B26
+BG2: #75543E
+
+[palette]
+id: 12
+name: Void Arcane
+notes: Obsidian outline, pale lilac highlight, arcane violet, deep cosmic indigo, electric gold glow
+#: #120D1E
+W: #EAE2FA
+S: #BAA6D8
+C: #6D3EC4
+P: #2C1F4A
+E: #FFD84D
+A: #C76CF5
+BG1: #1B142E
+BG2: #3D285E
+
+[palette]
+id: 13
+name: Swamp Witch
+notes: Peat dark outline, bog cream, sage moss skin, olive cloak, chartreuse glow, rust accent
+#: #1B1F16
+W: #ECEBD8
+S: #B6BF95
+C: #5A7A42
+P: #36422C
+E: #C6F03A
+A: #B5673B
+BG1: #242E25
+BG2: #464E35
+
+[palette]
+id: 14
+name: Sakura Blade
+notes: Sumi ink outline, pearl white, blossom pink skin, vermilion cloth, indigo hakama, soft gold
+#: #1C1724
+W: #FAF2F5
+S: #F2C6CE
+C: #D64550
+P: #303B66
+E: #FF8FAB
+A: #E6C27A
+BG1: #26243D
+BG2: #5C3B52
+
+[palette]
+id: 15
+name: Vintage Sepia
+notes: Espresso ink outline, aged parchment, warm umber cloth, dark leather, antique jade glow, copper
+#: #261A12
+W: #F5ECD7
+S: #D9BA94
+C: #8F563B
+P: #4A3426
+E: #4DA88D
+A: #C98A4B
+BG1: #33271F
+BG2: #5E4B3B

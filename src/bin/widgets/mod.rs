@@ -57,6 +57,12 @@ pub fn tool_selector(
     selector_button(
         ui,
         selected_tool,
+        CursorType::FillBucket(*selected_color),
+        "🪣 Fill"
+    );
+    selector_button(
+        ui,
+        selected_tool,
         CursorType::Eraser,
         "🗑 Eraser"
     );

@@ -1,7 +1,7 @@
 use bevy::{prelude::*, render::render_resource::{TextureDimension, Extent3d, TextureFormat}};
 use image::{ImageBuffer, Pixel, RgbaImage, Rgba};
-use sixteenbit_encoding::types::ColorIndex;
-use crate::{EDITOR_SIZE, TOTAL_PIXELS, PixelData, PalettesData, EditorSettings};
+use sixteenbit_encoding::types::{ColorIndex, Palette};
+use crate::{EDITOR_SIZE, TOTAL_PIXELS, PixelData, PalettesData, EditorSettings, BackdropStyle};
 
 pub mod encoder;
 
@@ -71,7 +71,41 @@ pub fn init_picture_render(
     ));
 }
 
-/// Re-draws the canvas view when pixels change
+fn lerp_rgb(a: image::Rgb<u8>, b: image::Rgb<u8>, t: f32) -> Rgba<u8> {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |u: u8, v: u8| -> u8 { ((u as f32) + ((v as f32) - (u as f32)) * t).round() as u8 };
+    Rgba([ch(a.0[0], b.0[0]), ch(a.0[1], b.0[1]), ch(a.0[2], b.0[2]), 255])
+}
+
+fn sample_backdrop(style: BackdropStyle, pal: &Palette<u8>, x: usize, y: usize) -> Rgba<u8> {
+    let max_px = (EDITOR_SIZE - 1) as f32;
+    match style {
+        BackdropStyle::None => Rgba([0, 0, 0, 0]),
+        BackdropStyle::Gradient => lerp_rgb(pal.bg1, pal.bg2, y as f32 / max_px),
+        BackdropStyle::Spotlight => {
+            let cx = EDITOR_SIZE as f32 / 2.0 - 0.5;
+            let dx = (x as f32 - cx) / (EDITOR_SIZE as f32 * 0.65);
+            let dy = (y as f32 - cx) / (EDITOR_SIZE as f32 * 0.65);
+            let dist = (dx * dx + dy * dy).sqrt().min(1.0);
+            lerp_rgb(pal.bg2, pal.bg1, dist)
+        }
+        BackdropStyle::DungeonBricks => {
+            // Subtle ashlar brick mortar lines using BG2 over BG1 fill.
+            let is_mortar = (y % 4 == 0) || ((x + (if (y / 4) % 2 == 1 { 4 } else { 0 })) % 8 == 0);
+            if is_mortar {
+                Rgba([pal.bg2.0[0], pal.bg2.0[1], pal.bg2.0[2], 255])
+            } else {
+                Rgba([pal.bg1.0[0], pal.bg1.0[1], pal.bg1.0[2], 255])
+            }
+        }
+        BackdropStyle::Horizon => {
+            let col = if y < 12 { pal.bg1 } else { pal.bg2 };
+            Rgba([col.0[0], col.0[1], col.0[2], 255])
+        }
+    }
+}
+
+/// Re-draws the canvas view when pixels, palette, or backdrop settings change
 pub fn update_pixels(
     new_pixels: Res<PixelData<TOTAL_PIXELS,EDITOR_SIZE>>,
     palette: Res<PalettesData>,
@@ -81,7 +115,8 @@ pub fn update_pixels(
 ) {
     let v_trim = new_pixels.pixels.vertical_trim;
 
-    if new_pixels.is_changed() {
+    if new_pixels.is_changed() || settings.is_changed() || palette.is_changed() {
+        let pal = &palette.0[settings.selected_palette];
         for (x,y,p) in buffer.0.enumerate_pixels_mut() {
 
             let scale = EXTRA_DISPLAY_PIXELS_MUL as f32;
@@ -126,15 +161,14 @@ pub fn update_pixels(
                 Rgba([0,0,0,0])
             };
 
-            // get RGB Value for pixel color or empty from palette
+            // get RGB Value for pixel color or backdrop style for empty pixels
             let mut pixel = match color {
                 ColorIndex::Empty => {
-                    Rgba([0,0,0,0])
+                    let gx = (x as usize / EXTRA_DISPLAY_PIXELS_MUL).min(EDITOR_SIZE - 1);
+                    let gy = (y as usize / EXTRA_DISPLAY_PIXELS_MUL).min(EDITOR_SIZE - 1);
+                    sample_backdrop(settings.backdrop, pal, gx, gy)
                 },
-                color => {
-                    palette.0[settings.selected_palette]
-                    [color].to_rgba()
-                },
+                color => pal[color].to_rgba(),
             };
 
             // blend our trim indicator with the original pixel color
