@@ -1,13 +1,14 @@
 use std::ops::{Index, IndexMut, DerefMut};
 
 use bevy::{
-    app::AppExit,
     prelude::*,
-    render::{
-        camera::{ScalingMode, Viewport},
-        view::window::screenshot::ScreenshotManager,
-    },
+    render::camera::{ScalingMode, Viewport},
     window::PrimaryWindow,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::{
+    app::AppExit,
+    render::view::window::screenshot::ScreenshotManager,
 };
 use bevy_egui::{
     EguiContexts, EguiPlugin,
@@ -467,8 +468,14 @@ struct LastOverlayState {
 }
 
 fn main() {
-    let screenshot_path = std::env::var("SIXTEENBIT_SCREENSHOT").ok();
-    let screenshot_mode = std::env::var("SIXTEENBIT_SCREENSHOT_LAYER").unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let (screenshot_path, screenshot_mode) = (
+        std::env::var("SIXTEENBIT_SCREENSHOT").ok(),
+        std::env::var("SIXTEENBIT_SCREENSHOT_LAYER").unwrap_or_default(),
+    );
+    #[cfg(target_arch = "wasm32")]
+    let (screenshot_path, screenshot_mode) = (None::<String>, String::new());
+
     let (initial_layer, initial_name, initial_pixels, initial_backdrop) = if screenshot_path.is_some() {
         if screenshot_mode == "composite" {
             (LayerKind::Composite, "wizard".into(), load_preset(&PRESET_WIZARD), BackdropStyle::DungeonBricks)
@@ -476,16 +483,21 @@ fn main() {
             (LayerKind::Hat, "crown".into(), load_preset(&PRESET_CROWN), BackdropStyle::Spotlight)
         }
     } else {
-        (LayerKind::Head, "custom".into(), IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new(), BackdropStyle::None)
+        #[cfg(target_arch = "wasm32")]
+        { (LayerKind::Composite, "wizard".into(), load_preset(&PRESET_WIZARD), BackdropStyle::DungeonBricks) }
+        #[cfg(not(target_arch = "wasm32"))]
+        { (LayerKind::Head, "custom".into(), IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new(), BackdropStyle::None) }
     };
     let initial_trim = initial_layer.default_trim();
 
-    App::new()
-        .insert_resource(AutoScreenshot {
-            path: screenshot_path,
-            frames_waited: 0,
-            requested: false,
-        })
+    let mut app = App::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    app.insert_resource(AutoScreenshot {
+        path: screenshot_path,
+        frames_waited: 0,
+        requested: false,
+    });
+    app
         .insert_resource(ClearColor(Color::rgb(
             0x12 as f32 / 255.0,
             0x0d as f32 / 255.0,
@@ -497,6 +509,12 @@ fn main() {
                     primary_window: Some(Window {
                         title: "SIXTEENBIT Studio".into(),
                         resolution: (1280.0, 800.0).into(),
+                        #[cfg(target_arch = "wasm32")]
+                        canvas: Some("#sixteenbit-studio-canvas".into()),
+                        #[cfg(target_arch = "wasm32")]
+                        fit_canvas_to_parent: true,
+                        #[cfg(target_arch = "wasm32")]
+                        prevent_default_event_handling: true,
                         ..default()
                     }),
                     ..default()
@@ -533,14 +551,78 @@ fn main() {
                 update_pen_color,
                 input_system.after(cursor_system),
                 update_pixels.after(input_system),
-                auto_screenshot_system.after(update_pixels),
             ),
         )
         .add_plugins(EncoderPlugin)
         .insert_resource(RLEncoderSettings {
             vertical_trim: initial_trim,
-        })
-        .run();
+        });
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_systems(Update, auto_screenshot_system.after(update_pixels));
+    #[cfg(target_arch = "wasm32")]
+    app.add_systems(Update, web_bridge_system.before(update_pixels));
+    app.run();
+}
+
+#[cfg(target_arch = "wasm32")]
+struct PendingWebHero {
+    bytes: Vec<u8>,
+    palette_id: u8,
+    backdrop_id: u8,
+    trim: u8,
+}
+
+#[cfg(target_arch = "wasm32")]
+static mut WEB_BUF: [u8; 512] = [0; 512];
+#[cfg(target_arch = "wasm32")]
+static PENDING_WEB_HERO: std::sync::Mutex<Option<PendingWebHero>> = std::sync::Mutex::new(None);
+
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn sb_web_buf_ptr() -> *mut u8 {
+    core::ptr::addr_of_mut!(WEB_BUF) as *mut u8
+}
+
+#[cfg(target_arch = "wasm32")]
+#[no_mangle]
+pub extern "C" fn sb_load_hero(len: usize, palette_id: u8, backdrop_id: u8, trim: u8) {
+    if len == 0 || len > 512 {
+        return;
+    }
+    let bytes = unsafe {
+        core::slice::from_raw_parts(core::ptr::addr_of!(WEB_BUF) as *const u8, len).to_vec()
+    };
+    if let Ok(mut slot) = PENDING_WEB_HERO.lock() {
+        *slot = Some(PendingWebHero {
+            bytes,
+            palette_id,
+            backdrop_id,
+            trim,
+        });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_bridge_system(
+    mut settings: ResMut<EditorSettings>,
+    mut rle_settings: ResMut<RLEncoderSettings>,
+    mut submission: ResMut<RLEncodedStringSubmission>,
+) {
+    let pending = PENDING_WEB_HERO.lock().ok().and_then(|mut s| s.take());
+    let Some(hero) = pending else {
+        return;
+    };
+    settings.selected_palette = hero.palette_id.min((PaletteCollection::<u8>::COUNT - 1) as u8);
+    settings.backdrop = match hero.backdrop_id {
+        1 => BackdropStyle::Gradient,
+        2 => BackdropStyle::Spotlight,
+        3 => BackdropStyle::DungeonBricks,
+        4 => BackdropStyle::Horizon,
+        _ => BackdropStyle::None,
+    };
+    settings.layer = LayerKind::Composite;
+    rle_settings.vertical_trim = hero.trim.min(EDITOR_SIZE as u8);
+    submission.0 = Some(hex::encode(hero.bytes));
 }
 
 fn keyboard_shortcuts_system(
@@ -1608,6 +1690,7 @@ fn cursor_system(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Resource)]
 struct AutoScreenshot {
     path: Option<String>,
@@ -1615,6 +1698,7 @@ struct AutoScreenshot {
     requested: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn auto_screenshot_system(
     mut state: ResMut<AutoScreenshot>,
     main_window: Query<Entity, With<PrimaryWindow>>,

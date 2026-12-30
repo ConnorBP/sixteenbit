@@ -9,7 +9,7 @@ name = "sixteenbit_encoding"
 
 [[bin]]
 name = "editor"
-required-features = ["gui", "dynamic_linking"]
+required-features = ["gui"]
 
 # Enable a small amount of optimization in debug mode
 [profile.dev]
@@ -19,11 +19,19 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
 [dependencies]
 # command line arg parsing
 clap = { version = "4.4", optional = true }
-# image manipulation tools
-image = "0.24"
+# image manipulation tools (only Rgb/Rgba/ImageBuffer, no codecs)
+image = { version = "0.24", default-features = false }
 # for implementing serialize
 serde = "1.0"
 # lets our rust types transmute into raw bytes easily
@@ -33,15 +41,26 @@ static_assertions = "1.1"
 # for outputting encoded RLE bytes as a hex string
 hex = "0.4"
 
-# bevy game engine and ecs. TODO: trim default features
-bevy = { version = "0.12", optional = true }
-bevy_egui = {version = "0.23", optional = true }
+# bevy game engine and ecs (minimal 2D + sprite + webgl2 feature set)
+bevy = { version = "0.12", default-features = false, optional = true, features = [
+    "bevy_asset",
+    "bevy_winit",
+    "bevy_core_pipeline",
+    "bevy_render",
+    "bevy_sprite",
+    "webgl2",
+] }
+bevy_egui = { version = "0.23", default-features = false, optional = true, features = [
+    "manage_clipboard",
+    "default_fonts",
+] }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1.11"
 
 [features]
-default = ["args", "gui", "dynamic_linking"]
+default = ["args", "gui", "dynamic_linking", "native"]
 args = ["dep:clap"]
 gui = ["dep:bevy", "dep:bevy_egui"]
+native = ["bevy/x11", "bevy/multi-threaded"]
 dynamic_linking = ["bevy/dynamic_linking"]
