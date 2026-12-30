@@ -432,8 +432,8 @@ fn fantasy_art_fixture_all_51_round_trip() {
 
     assert_eq!(count, 51, "expected 51 assets in fixtures/fantasy_art.txt");
     assert_eq!(sym_count, 32, "expected 32 symmetric assets");
-    assert_eq!(modular_bytes, 582, "expected 582B for 43 modular layers in Mirror-RLE v3");
-    assert_eq!(total_bytes, 1229, "expected 1229B total for 51 assets in Mirror-RLE v3");
+    assert_eq!(modular_bytes, 585, "expected 585B for 43 modular layers in Mirror-RLE v3");
+    assert_eq!(total_bytes, 1233, "expected 1233B total for 51 assets in Mirror-RLE v3");
 }
 
 #[test]

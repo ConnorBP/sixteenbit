@@ -144,7 +144,7 @@ const GHOST_BODY: [&str; 16] = [
     "................",
     "................",
     "....XXXXXXX.....",
-    "...XXXXXXXXX....",
+    "..XXXXXXXXXXX...",
     "....XXXXXXX.....",
     "....XXXXXXX.....",
     "....XX...XX.....",
