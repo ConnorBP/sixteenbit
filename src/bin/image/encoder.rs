@@ -61,8 +61,10 @@ pub fn update_encoding(
     if new_pixels.is_changed()
     || rle_encoder_settings.is_changed()
     {
-        // apply the trim value
-        new_pixels.pixels.vertical_trim = rle_encoder_settings.vertical_trim;
+        // apply the trim value only when changed to avoid dirtying new_pixels twice
+        if new_pixels.pixels.vertical_trim != rle_encoder_settings.vertical_trim {
+            new_pixels.pixels.vertical_trim = rle_encoder_settings.vertical_trim;
+        }
         // encode new pixels
         let encoder: OneByteRle = (&new_pixels.pixels).into();
 

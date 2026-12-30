@@ -90,8 +90,10 @@ fn sample_backdrop(style: BackdropStyle, pal: &Palette<u8>, x: usize, y: usize) 
             lerp_rgb(pal.bg2, pal.bg1, dist)
         }
         BackdropStyle::DungeonBricks => {
-            // Subtle ashlar brick mortar lines using BG2 over BG1 fill.
-            let is_mortar = (y % 4 == 0) || ((x + (if (y / 4) % 2 == 1 { 4 } else { 0 })) % 8 == 0);
+            // Match SixteenbitArt.sol ashlar brick pattern (6x8 tile, mortar at y=0/4, x=0/3).
+            let ty = y % 8;
+            let tx = x % 6;
+            let is_mortar = ty == 0 || ty == 4 || (ty < 4 && tx == 0) || (ty >= 4 && tx == 3);
             if is_mortar {
                 Rgba([pal.bg2.0[0], pal.bg2.0[1], pal.bg2.0[2], 255])
             } else {
