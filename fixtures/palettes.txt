@@ -1,7 +1,7 @@
-# Sixteenbit 16x16 Fantasy Palettes (16 cohesive retro palettes, indices 1..=7 + harmonized BG1/BG2 backdrop pairs)
+# Sixteenbit 16x16 Fantasy Palettes (16 cohesive retro palettes, indices 1..=7 + contrasting BG1/BG2 backdrop pairs)
 # Index 0 (.) is always transparent (Empty).
 # Color slots: #=1(Dark) W=2(Bright) S=3(Skin) C=4(ShirtAccent1) P=5(PantsAccent2) E=6(EyesAccent3) A=7(Accent4)
-# Backdrop slots: BG1=primary/top/outer, BG2=secondary/bottom/glow/ground (strictly distinct from foreground slots)
+# Backdrop slots: BG1=primary/top/outer, BG2=secondary/bottom/glow/ground (opposing hue and mid lightness, so both dark outlines and bright details stand out)
 
 [palette]
 id: 0
@@ -14,8 +14,8 @@ C: #D94B43
 P: #36558F
 E: #39D9A9
 A: #F0B440
-BG1: #2C3E58
-BG2: #5E435A
+BG1: #3F7E57
+BG2: #669A78
 
 [palette]
 id: 1
@@ -28,8 +28,8 @@ C: #4B6488
 P: #2E3A52
 E: #3CE6F5
 A: #D49E48
-BG1: #262A38
-BG2: #4A3832
+BG1: #8E4C57
+BG2: #A86D76
 
 [palette]
 id: 2
@@ -42,8 +42,8 @@ C: #4C8C4A
 P: #355336
 E: #F2C94C
 A: #A66E38
-BG1: #293D38
-BG2: #5A4A36
+BG1: #697DBC
+BG2: #8A9CD4
 
 [palette]
 id: 3
@@ -56,8 +56,8 @@ C: #C92A42
 P: #4A235A
 E: #FF6EC7
 A: #F4C430
-BG1: #2E1F38
-BG2: #6B3242
+BG1: #0B7768
+BG2: #4B9285
 
 [palette]
 id: 4
@@ -70,8 +70,8 @@ C: #FF2A85
 P: #3B1D6E
 E: #00F5FF
 A: #5BFFB0
-BG1: #1E1740
-BG2: #164C6E
+BG1: #2F6F49
+BG2: #588B6A
 
 [palette]
 id: 5
@@ -84,8 +84,8 @@ C: #3E753E
 P: #214F24
 E: #7CB838
 A: #C8E878
-BG1: #22352C
-BG2: #435A46
+BG1: #9476B7
+BG2: #B197D0
 
 [palette]
 id: 6
@@ -98,8 +98,8 @@ C: #4E5669
 P: #2B2D3E
 E: #9EFF3B
 A: #9C7A4C
-BG1: #282336
-BG2: #3A4744
+BG1: #5185D2
+BG2: #74A1E4
 
 [palette]
 id: 7
@@ -112,8 +112,8 @@ C: #F2A922
 P: #2B7BBB
 E: #5CE1FF
 A: #C85A17
-BG1: #365278
-BG2: #7A5438
+BG1: #40895D
+BG2: #69A57E
 
 [palette]
 id: 8
@@ -126,8 +126,8 @@ C: #3E8BB0
 P: #234768
 E: #5FF5E8
 A: #89B4E8
-BG1: #1D2F45
-BG2: #3A5A70
+BG1: #8E5224
+BG2: #A8724D
 
 [palette]
 id: 9
@@ -140,8 +140,8 @@ C: #C94824
 P: #424652
 E: #FFA726
 A: #E8C170
-BG1: #2B2022
-BG2: #5E3024
+BG1: #0B7A9A
+BG2: #4C97B3
 
 [palette]
 id: 10
@@ -154,8 +154,8 @@ C: #F28FB1
 P: #7B6FA8
 E: #6CE5C8
 A: #F9DC7E
-BG1: #382A4D
-BG2: #63466E
+BG1: #36754F
+BG2: #5E916F
 
 [palette]
 id: 11
@@ -168,8 +168,8 @@ C: #C9683A
 P: #6B4B3B
 E: #2EC4B6
 A: #E9C46A
-BG1: #3E2B26
-BG2: #75543E
+BG1: #2C7DA7
+BG2: #5B9BBF
 
 [palette]
 id: 12
@@ -182,8 +182,8 @@ C: #6D3EC4
 P: #2C1F4A
 E: #FFD84D
 A: #C76CF5
-BG1: #1B142E
-BG2: #3D285E
+BG1: #2F6F49
+BG2: #588B6A
 
 [palette]
 id: 13
@@ -196,8 +196,8 @@ C: #5A7A42
 P: #36422C
 E: #C6F03A
 A: #B5673B
-BG1: #242E25
-BG2: #464E35
+BG1: #7471B3
+BG2: #9291CB
 
 [palette]
 id: 14
@@ -210,8 +210,8 @@ C: #D64550
 P: #303B66
 E: #FF8FAB
 A: #E6C27A
-BG1: #26243D
-BG2: #5C3B52
+BG1: #208295
+BG2: #589EAF
 
 [palette]
 id: 15
@@ -224,5 +224,5 @@ C: #8F563B
 P: #4A3426
 E: #4DA88D
 A: #C98A4B
-BG1: #33271F
-BG2: #5E4B3B
+BG1: #1C719A
+BG2: #4F8EB2
