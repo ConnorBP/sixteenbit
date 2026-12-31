@@ -73,13 +73,13 @@ pub fn draw_coin_logo(ui: &mut Ui, size: f32) {
 pub fn slot_label(ci: ColorIndex) -> &'static str {
     match ci {
         ColorIndex::Empty => "Empty",
-        ColorIndex::Dark => "Dark",
-        ColorIndex::Bright => "Bright",
+        ColorIndex::Dark => "Outline",
+        ColorIndex::Bright => "Highlight",
         ColorIndex::Skin => "Skin",
-        ColorIndex::ShirtAccent1 => "Accent 1",
-        ColorIndex::PantsAccent2 => "Accent 2",
-        ColorIndex::EyesAccent3 => "Accent 3",
-        ColorIndex::Accent4 => "Accent 4",
+        ColorIndex::ShirtAccent1 => "Primary",
+        ColorIndex::PantsAccent2 => "Secondary",
+        ColorIndex::EyesAccent3 => "Eyes",
+        ColorIndex::Accent4 => "Accent",
     }
 }
 

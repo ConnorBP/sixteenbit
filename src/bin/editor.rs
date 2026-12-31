@@ -1024,7 +1024,7 @@ fn ui_controls_system(
                             let saved = ((256.0 - byte_len as f32) / 256.0 * 100.0).round() as i32;
                             ui.label(
                                 RichText::new(format!(
-                                    "off={} w={} {}B ({saved}% saved)",
+                                    "x={} w={} {}B ({saved}% saved)",
                                     rle_encoded_bytes.0.header_offset,
                                     rle_encoded_bytes.0.real_width(),
                                     byte_len,
@@ -1095,7 +1095,7 @@ fn ui_controls_system(
                 }
                 if ui
                     .button("Export [asset]")
-                    .on_hover_text("Copy gen_art_sol.py-ready [asset] block")
+                    .on_hover_text("Copy [asset] block")
                     .clicked()
                 {
                     let is_sym = rle_encoded_bytes.0.is_symmetric();
@@ -1135,7 +1135,7 @@ fn ui_controls_system(
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new("LAYER ZONE").size(11.0).strong().color(SB_EMERALD));
+            ui.label(RichText::new("LAYER").size(11.0).strong().color(SB_EMERALD));
             ui.add_space(4.0);
             let cell_w = (ui.available_width() - 10.0) / 3.0;
             for chunk in LayerKind::ALL.chunks(3) {
@@ -1167,7 +1167,7 @@ fn ui_controls_system(
                 ui.label(RichText::new("Name").size(10.5).color(SB_IVORY_MUTED));
                 ui.add(
                     TextEdit::singleline(&mut editor_settings.asset_name)
-                        .hint_text("asset_slug")
+                        .hint_text("name")
                         .desired_width(ui.available_width()),
                 );
             });
@@ -1182,7 +1182,7 @@ fn ui_controls_system(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(egui::Button::new(RichText::new("Export").size(10.0)).small())
-                        .on_hover_text("Copy [palette] block for palettes.txt")
+                        .on_hover_text("Copy [palette] block")
                         .clicked()
                     {
                         let p = &palette.0[editor_settings.selected_palette];
@@ -1294,7 +1294,7 @@ fn ui_controls_system(
             }
             ui.checkbox(&mut editor_settings.show_grid, "Show Pixel Grid (H)");
             ui.checkbox(&mut editor_settings.show_zone, "Show Layer Zone (U)");
-            ui.checkbox(&mut editor_settings.show_ghost, "Anchor Ghost (O)");
+            ui.checkbox(&mut editor_settings.show_ghost, "Show Ghost (O)");
 
             ui.add_space(3.0);
             ui.separator();
@@ -1324,10 +1324,10 @@ fn ui_controls_system(
             ui.separator();
             ui.add_space(3.0);
             ui.label(RichText::new("SHORTCUTS").size(10.5).strong().color(SB_IVORY_MUTED));
-            ui.label(RichText::new("B Pen  G Fill  E Erase").size(10.0).color(SB_IVORY_MUTED));
+            ui.label(RichText::new("B Pencil  G Fill  E Eraser").size(10.0).color(SB_IVORY_MUTED));
             ui.label(RichText::new("V Move 0-7 Col M Mir").size(10.0).color(SB_IVORY_MUTED));
             ui.label(RichText::new("H Grid U Zone  O Ghost").size(10.0).color(SB_IVORY_MUTED));
-            ui.label(RichText::new("Cmd+Z Undo  Cmd+Sh+Z").size(10.0).color(SB_IVORY_MUTED));
+            ui.label(RichText::new("Undo Cmd+Z  Redo +Shift").size(10.0).color(SB_IVORY_MUTED));
             });
         })
         .response
@@ -1403,7 +1403,7 @@ fn ui_controls_system(
                         format!("#{:02x}{:02x}{:02x}", rgb.0[0], rgb.0[1], rgb.0[2])
                     };
                     stat(ui, "COLOR", color_txt, SB_IVORY);
-                    stat(ui, "RLE SIZE", format!("{byte_len}B ({pct_saved}%)"), SB_EMERALD);
+                    stat(ui, "RLE SIZE", format!("{byte_len}B ({pct_saved}% saved)"), SB_EMERALD);
                     let zone = editor_settings.layer.zone();
                     let out_px = count_outside_zone(&pixels.pixels, zone);
                     stat(ui, "ZONE", format!("{}..{} x {}..{}", zone.0, zone.2, zone.1, zone.3), SB_IVORY);
