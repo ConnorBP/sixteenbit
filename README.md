@@ -12,6 +12,12 @@ Build and run the pixel editor (`SIXTEENBIT Studio`):
 cargo run --bin editor --release
 ```
 
+Build the web version into `sixteenbit-react` (needs `wasm-bindgen` CLI 0.2.88):
+
+```shell
+scripts/build_studio.sh
+```
+
 Run tests and checks:
 
 ```shell

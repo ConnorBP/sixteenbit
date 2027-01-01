@@ -875,6 +875,91 @@ fn draw_mini_preview(
     painter.rect_stroke(rect, 3.0, Stroke::new(1.0, SB_LINE_GOLD));
 }
 
+/// Below this width the colors and the undo buttons move to a second toolbar row.
+const ONE_ROW_TOOLBAR_WIDTH: f32 = 920.0;
+/// Below this width the two halves of the bottom panel stack.
+const TWO_COLUMN_BOTTOM_WIDTH: f32 = 900.0;
+
+fn color_row(ui: &mut egui::Ui, set: &mut EditorSettings, palette: &PalettesData) {
+    for ci in [
+        ColorIndex::Empty,
+        ColorIndex::Dark,
+        ColorIndex::Bright,
+        ColorIndex::Skin,
+        ColorIndex::ShirtAccent1,
+        ColorIndex::PantsAccent2,
+        ColorIndex::EyesAccent3,
+        ColorIndex::Accent4,
+    ] {
+        color_index(ui, &mut set.selected_color, ci, &palette.0[set.selected_palette]);
+    }
+}
+
+fn history_and_presets(
+    ui: &mut egui::Ui,
+    set: &mut EditorSettings,
+    rle_encoder_settings: &mut RLEncoderSettings,
+    pixels: &mut PixelData<TOTAL_PIXELS, EDITOR_SIZE>,
+    history: &mut UndoStack,
+) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.menu_button("PRESETS", |ui| {
+            if ui.button("Crown (Hat)").clicked() {
+                history.push(pixels.pixels.clone());
+                pixels.pixels = load_preset(&PRESET_CROWN);
+                set.layer = LayerKind::Hat;
+                set.asset_name = "crown".into();
+                rle_encoder_settings.vertical_trim = LayerKind::Hat.default_trim();
+                set.backdrop = BackdropStyle::Spotlight;
+                ui.close_menu();
+            }
+            if ui.button("Wizard (Full)").clicked() {
+                history.push(pixels.pixels.clone());
+                pixels.pixels = load_preset(&PRESET_WIZARD);
+                set.layer = LayerKind::Composite;
+                set.asset_name = "wizard".into();
+                rle_encoder_settings.vertical_trim = 0;
+                set.backdrop = BackdropStyle::DungeonBricks;
+                ui.close_menu();
+            }
+            if ui.button("Classic Imp (Full)").clicked() {
+                history.push(pixels.pixels.clone());
+                pixels.pixels = load_preset(&PRESET_IMP);
+                set.layer = LayerKind::Composite;
+                set.asset_name = "classic_imp".into();
+                rle_encoder_settings.vertical_trim = 0;
+                set.backdrop = BackdropStyle::Gradient;
+                ui.close_menu();
+            }
+            if ui.button("Knight (Full)").clicked() {
+                history.push(pixels.pixels.clone());
+                pixels.pixels = load_preset(&PRESET_KNIGHT);
+                set.layer = LayerKind::Composite;
+                set.asset_name = "knight".into();
+                rle_encoder_settings.vertical_trim = 0;
+                set.backdrop = BackdropStyle::Spotlight;
+                ui.close_menu();
+            }
+        });
+        let redo_btn = egui::Button::new("REDO").min_size(egui::vec2(52.0, 24.0));
+        if ui
+            .add_enabled(!history.redo.is_empty(), redo_btn)
+            .on_hover_text("Redo (Cmd/Ctrl+Shift+Z)")
+            .clicked()
+        {
+            history.redo(&mut pixels.pixels);
+        }
+        let undo_btn = egui::Button::new("UNDO").min_size(egui::vec2(52.0, 24.0));
+        if ui
+            .add_enabled(!history.undo.is_empty(), undo_btn)
+            .on_hover_text("Undo (Cmd/Ctrl+Z)")
+            .clicked()
+        {
+            history.undo(&mut pixels.pixels);
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ui_controls_system(
     mut contexts: EguiContexts,
@@ -892,6 +977,7 @@ fn ui_controls_system(
     mut input_rle_string: Local<String>,
 ) {
     let ctx = contexts.ctx_mut();
+    let two_rows = ctx.screen_rect().width() < ONE_ROW_TOOLBAR_WIDTH;
 
     occupied_screen_space.top = egui::TopBottomPanel::top("top_panel")
         .frame(
@@ -916,80 +1002,21 @@ fn ui_controls_system(
 
                 let set = editor_settings.as_mut();
                 tool_selector(ui, &mut cursor_type, &set.selected_color);
-                ui.separator();
-
-                for ci in [
-                    ColorIndex::Empty,
-                    ColorIndex::Dark,
-                    ColorIndex::Bright,
-                    ColorIndex::Skin,
-                    ColorIndex::ShirtAccent1,
-                    ColorIndex::PantsAccent2,
-                    ColorIndex::EyesAccent3,
-                    ColorIndex::Accent4,
-                ] {
-                    color_index(ui, &mut set.selected_color, ci, &palette.0[set.selected_palette]);
+                if !two_rows {
+                    ui.separator();
+                    color_row(ui, set, &palette);
+                    history_and_presets(ui, set, &mut rle_encoder_settings, &mut pixels, &mut history);
                 }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("PRESETS", |ui| {
-                        if ui.button("Crown (Hat)").clicked() {
-                            history.push(pixels.pixels.clone());
-                            pixels.pixels = load_preset(&PRESET_CROWN);
-                            set.layer = LayerKind::Hat;
-                            set.asset_name = "crown".into();
-                            rle_encoder_settings.vertical_trim = LayerKind::Hat.default_trim();
-                            set.backdrop = BackdropStyle::Spotlight;
-                            ui.close_menu();
-                        }
-                        if ui.button("Wizard (Full)").clicked() {
-                            history.push(pixels.pixels.clone());
-                            pixels.pixels = load_preset(&PRESET_WIZARD);
-                            set.layer = LayerKind::Composite;
-                            set.asset_name = "wizard".into();
-                            rle_encoder_settings.vertical_trim = 0;
-                            set.backdrop = BackdropStyle::DungeonBricks;
-                            ui.close_menu();
-                        }
-                        if ui.button("Classic Imp (Full)").clicked() {
-                            history.push(pixels.pixels.clone());
-                            pixels.pixels = load_preset(&PRESET_IMP);
-                            set.layer = LayerKind::Composite;
-                            set.asset_name = "classic_imp".into();
-                            rle_encoder_settings.vertical_trim = 0;
-                            set.backdrop = BackdropStyle::Gradient;
-                            ui.close_menu();
-                        }
-                        if ui.button("Knight (Full)").clicked() {
-                            history.push(pixels.pixels.clone());
-                            pixels.pixels = load_preset(&PRESET_KNIGHT);
-                            set.layer = LayerKind::Composite;
-                            set.asset_name = "knight".into();
-                            rle_encoder_settings.vertical_trim = 0;
-                            set.backdrop = BackdropStyle::Spotlight;
-                            ui.close_menu();
-                        }
-                    });
-                    let redo_btn = egui::Button::new("REDO").min_size(egui::vec2(52.0, 24.0));
-                    if ui
-                        .add_enabled(!history.redo.is_empty(), redo_btn)
-                        .on_hover_text("Redo (Cmd/Ctrl+Shift+Z)")
-                        .clicked()
-                    {
-                        history.redo(&mut pixels.pixels);
-                    }
-                    let undo_btn = egui::Button::new("UNDO").min_size(egui::vec2(52.0, 24.0));
-                    if ui
-                        .add_enabled(!history.undo.is_empty(), undo_btn)
-                        .on_hover_text("Undo (Cmd/Ctrl+Z)")
-                        .clicked()
-                    {
-                        history.undo(&mut pixels.pixels);
-                    }
-                });
             });
-
-            ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
+            if two_rows {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let set = editor_settings.as_mut();
+                    color_row(ui, set, &palette);
+                    history_and_presets(ui, set, &mut rle_encoder_settings, &mut pixels, &mut history);
+                });
+            }
         })
         .response
         .rect
@@ -1004,83 +1031,92 @@ fn ui_controls_system(
                 .inner_margin(egui::Margin::symmetric(14.0, 9.0)),
         )
         .show(ctx, |ui| {
-            ui.columns(2, |cols| {
-                cols[0].vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("MIRROR-RLE V3").size(11.0).strong().color(SB_GOLD));
-                        if !rle_encoded_bytes.0.bytes.is_empty() {
-                            let is_sym = rle_encoded_bytes.0.is_symmetric();
-                            let badge = if is_sym { "SYM" } else { "ASYM" };
-                            let badge_color = if is_sym { SB_EMERALD } else { SB_GOLD };
-                            egui::Frame::none()
-                                .fill(SB_PANEL_DEEP)
-                                .stroke(Stroke::new(1.0, badge_color))
-                                .rounding(Rounding::same(2.0))
-                                .inner_margin(egui::Margin::symmetric(6.0, 1.0))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(badge).size(10.0).strong().color(badge_color));
-                                });
-                            let byte_len = rle_encoded_bytes.0.byte_len();
-                            let saved = ((256.0 - byte_len as f32) / 256.0 * 100.0).round() as i32;
-                            ui.label(
-                                RichText::new(format!(
-                                    "x={} w={} {}B ({saved}% saved)",
-                                    rle_encoded_bytes.0.header_offset,
-                                    rle_encoded_bytes.0.real_width(),
-                                    byte_len,
-                                ))
-                                .size(11.0)
-                                .color(SB_IVORY_MUTED),
-                            );
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        let vt = ui.label(RichText::new("Trim").size(11.0).color(SB_IVORY_MUTED)).id;
-                        if ui
-                            .add(
-                                Slider::new(
-                                    &mut rle_encoder_settings.bypass_change_detection().vertical_trim,
-                                    0..=(EDITOR_SIZE as u8 - 1),
-                                )
-                                .show_value(true),
-                            )
-                            .labelled_by(vt)
-                            .changed()
-                        {
-                            rle_encoder_settings.set_changed();
-                        }
-                        if ui.button("Auto").on_hover_text("Trim to topmost opaque row").clicked() {
-                            rle_encoder_settings.vertical_trim = auto_trim_row(&pixels.pixels);
-                        }
-                    });
-                });
-
-                cols[1].vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("HEX DECODER").size(11.0).strong().color(SB_EMERALD));
-                        if !rle_decode_status.message.is_empty() {
-                            let c = if rle_decode_status.is_error { SB_CRIMSON } else { SB_EMERALD };
-                            ui.label(RichText::new(&rle_decode_status.message).size(10.5).color(c));
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        let input_w = (ui.available_width() - 64.0).max(120.0);
-                        ui.add(
-                            TextEdit::singleline(input_rle_string.deref_mut())
-                                .hint_text("Paste Mirror-RLE v3 hex...")
-                                .desired_width(input_w),
+            let encoder = |ui: &mut egui::Ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("MIRROR-RLE V3").size(11.0).strong().color(SB_GOLD));
+                    if !rle_encoded_bytes.0.bytes.is_empty() {
+                        let is_sym = rle_encoded_bytes.0.is_symmetric();
+                        let badge = if is_sym { "SYM" } else { "ASYM" };
+                        let badge_color = if is_sym { SB_EMERALD } else { SB_GOLD };
+                        egui::Frame::none()
+                            .fill(SB_PANEL_DEEP)
+                            .stroke(Stroke::new(1.0, badge_color))
+                            .rounding(Rounding::same(2.0))
+                            .inner_margin(egui::Margin::symmetric(6.0, 1.0))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(badge).size(10.0).strong().color(badge_color));
+                            });
+                        let byte_len = rle_encoded_bytes.0.byte_len();
+                        let saved = ((256.0 - byte_len as f32) / 256.0 * 100.0).round() as i32;
+                        ui.label(
+                            RichText::new(format!(
+                                "x={} w={} {}B ({saved}% saved)",
+                                rle_encoded_bytes.0.header_offset,
+                                rle_encoded_bytes.0.real_width(),
+                                byte_len,
+                            ))
+                            .size(11.0)
+                            .color(SB_IVORY_MUTED),
                         );
-                        let apply_btn = egui::Button::new(RichText::new("Apply").strong().color(SB_VOID))
-                            .fill(SB_GOLD)
-                            .stroke(Stroke::new(1.0, SB_GOLD))
-                            .rounding(Rounding::same(3.0));
-                        if ui.add_sized([56.0, 22.0], apply_btn).clicked() {
-                            history.push(pixels.pixels.clone());
-                            rle_encoded_string_submit.0 = Some(input_rle_string.clone());
-                        }
-                    });
+                    }
                 });
-            });
+                ui.horizontal(|ui| {
+                    let vt = ui.label(RichText::new("Trim").size(11.0).color(SB_IVORY_MUTED)).id;
+                    if ui
+                        .add(
+                            Slider::new(
+                                &mut rle_encoder_settings.bypass_change_detection().vertical_trim,
+                                0..=(EDITOR_SIZE as u8 - 1),
+                            )
+                            .show_value(true),
+                        )
+                        .labelled_by(vt)
+                        .changed()
+                    {
+                        rle_encoder_settings.set_changed();
+                    }
+                    if ui.button("Auto").on_hover_text("Trim to topmost opaque row").clicked() {
+                        rle_encoder_settings.vertical_trim = auto_trim_row(&pixels.pixels);
+                    }
+                });
+            };
+
+            let decoder = |ui: &mut egui::Ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("HEX DECODER").size(11.0).strong().color(SB_EMERALD));
+                    if !rle_decode_status.message.is_empty() {
+                        let c = if rle_decode_status.is_error { SB_CRIMSON } else { SB_EMERALD };
+                        ui.label(RichText::new(&rle_decode_status.message).size(10.5).color(c));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let input_w = (ui.available_width() - 64.0).max(120.0);
+                    ui.add(
+                        TextEdit::singleline(input_rle_string.deref_mut())
+                            .hint_text("Paste Mirror-RLE v3 hex...")
+                            .desired_width(input_w),
+                    );
+                    let apply_btn = egui::Button::new(RichText::new("Apply").strong().color(SB_VOID))
+                        .fill(SB_GOLD)
+                        .stroke(Stroke::new(1.0, SB_GOLD))
+                        .rounding(Rounding::same(3.0));
+                    if ui.add_sized([56.0, 22.0], apply_btn).clicked() {
+                        history.push(pixels.pixels.clone());
+                        rle_encoded_string_submit.0 = Some(input_rle_string.clone());
+                    }
+                });
+            };
+
+            if ui.available_width() < TWO_COLUMN_BOTTOM_WIDTH {
+                ui.vertical(encoder);
+                ui.add_space(4.0);
+                ui.vertical(decoder);
+            } else {
+                ui.columns(2, |cols| {
+                    cols[0].vertical(encoder);
+                    cols[1].vertical(decoder);
+                });
+            }
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -1115,8 +1151,6 @@ fn ui_controls_system(
                 }
                 ui.add(TextEdit::singleline(&mut rle_encoded_string.0.as_str()).desired_width(f32::INFINITY));
             });
-
-            ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
         })
         .response
         .rect
@@ -1345,6 +1379,7 @@ fn ui_controls_system(
                 .inner_margin(egui::Margin::same(12.0)),
         )
         .show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.label(RichText::new("PREVIEW").size(11.0).strong().color(SB_EMERALD));
             ui.add_space(4.0);
             ui.vertical_centered(|ui| {
@@ -1474,8 +1509,7 @@ fn ui_controls_system(
                 history.push(pixels.pixels.clone());
                 pixels.pixels = IndexedImage::<TOTAL_PIXELS, EDITOR_SIZE>::new();
             }
-
-            ui.allocate_rect(ui.available_rect_before_wrap(), egui::Sense::hover());
+            });
         })
         .response
         .rect
